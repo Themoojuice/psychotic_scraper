@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Psychosis corpus reader</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&display=swap" rel="stylesheet">
+<style>
+/* VOICE  everyday reading tool for a clinician: calm, few hues, lots of air; the accounts are the point
+   IDEA   an assayer's tray: every account is a graded specimen (diamond, nugget, gold dust) with its assay mark
+   PICTURE the working list and reader themselves; a tier strip on top is both the tally and the filter
+   COLOUR white / near-black night; ice cyan for diamonds, gold for nuggets, amber-brown for gold dust
+   TYPE   Figtree for interface, Literata for the accounts themselves
+   LAYOUT laptop: list beside a sticky reader; phone: list, reader slides over it */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1114);--ink:light-dark(#17191d,#e8e6e1);--mute:light-dark(#5b6168,#9da3aa);--line:light-dark(#e3e5e8,#262a30);--soft:light-dark(#f4f5f6,#171a1f);--dia:light-dark(#0a93b8,#62d2ee);--near:light-dark(#4b6a8a,#98b3cf);--nug:light-dark(#a8780a,#e6b84c);--short:light-dark(#b8923e,#d8bc78);--gold:light-dark(#8f6233,#c99b66);--fam:light-dark(#a3456a,#e893b3);--hi:light-dark(#fff4c4,#3a3317)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Figtree,system-ui,sans-serif;display:flex;flex-direction:column;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--dia);outline-offset:2px}
+.top{display:flex;align-items:center;gap:12px;padding:12px max(16px,3vw);border-bottom:1px solid var(--line)}
+.top h1{font-size:20px;line-height:1.1;margin:0;letter-spacing:-.01em;font-weight:700}
+.fresh{color:var(--mute);font-size:13px;flex:1;line-height:1.3}
+.btn{border:1px solid var(--line);background:var(--bg);border-radius:10px;min-height:40px;padding:0 14px;font-weight:500}
+.btn:hover{background:var(--soft)}
+.tiers{display:flex;gap:6px;padding:10px max(16px,3vw) 0;overflow-x:auto;scrollbar-width:none}
+.tier{flex:none;display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--bg);border-radius:999px;min-height:40px;padding:0 14px 0 10px;font-weight:600}
+.tier small{color:var(--mute);font-weight:500;font-variant-numeric:tabular-nums}
+.tier[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tier[aria-pressed=true] small{color:inherit;opacity:.75}
+.strip{display:flex;height:4px;margin:10px max(16px,3vw) 0;border-radius:4px;overflow:hidden;gap:2px}
+.strip i{display:block;height:100%}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;padding:10px max(16px,3vw);border-bottom:1px solid var(--line);align-items:center}
+.ctl input[type=search]{flex:1 1 220px;min-height:40px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--bg);font-size:16px}
+.ctl select{min-height:40px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg)}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;min-height:34px;padding:0 12px;font-size:13px;font-weight:500}
+.chip[aria-pressed=true]{border-color:var(--dia);color:var(--dia);background:color-mix(in srgb,var(--dia) 10%,var(--bg))}
+.count{color:var(--mute);font-size:13px;margin-left:auto;white-space:nowrap}
+.fl{display:contents}
+.ftog{display:none}
+main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);min-height:0}
+.list{overflow:auto;padding:4px 0 40px}
+.card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:4px 12px;padding:14px max(16px,3vw);border-bottom:1px solid var(--line);cursor:pointer;text-align:left;width:100%;background:none;border-left:0;border-right:0;border-top:0}
+.card:hover{background:var(--soft)}
+.card.read{background:color-mix(in srgb,var(--mute) 10%,var(--bg))}.card.read:hover{background:color-mix(in srgb,var(--mute) 15%,var(--bg))}.card.read .q{color:var(--mute)}.card.read svg{opacity:.5}.rdmark{font-weight:600}
+.card[aria-current=true]{background:color-mix(in srgb,var(--dia) 8%,var(--bg))}
+.card svg{width:28px;height:28px;margin-top:2px}
+.card .q{font-family:Literata,Georgia,serif;font-size:15.5px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.card .q b{font-weight:600}
+.meta{grid-column:2/4;color:var(--mute);font-size:13px;display:flex;flex-wrap:wrap;gap:2px 12px}
+.pill{font-weight:700;font-size:14px;border-radius:8px;padding:2px 8px;white-space:nowrap;align-self:start;font-variant-numeric:tabular-nums}
+.pill.j{background:var(--c);color:var(--bg)}
+.pill.p{border:1.5px dashed var(--c);color:var(--c)}
+.star{color:var(--nug)}
+.more{display:block;margin:18px auto;min-width:200px}
+.reader{display:none;overflow:auto;background:var(--bg)}
+.rd{max-width:72ch;margin:0 auto;padding:22px max(16px,3vw) 64px}
+.rhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rhead svg{width:40px;height:40px}
+.grade{font-size:34px;font-weight:700;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.grade span{font-size:15px;font-weight:500;color:var(--mute);letter-spacing:0}
+.tname{font-weight:600;color:var(--c)}
+.bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px 16px;margin:16px 0 6px}
+.bar{font-size:13px;color:var(--mute)}
+.bar div{height:6px;border-radius:6px;background:var(--line);margin-top:4px;overflow:hidden}
+.bar div i{display:block;height:100%;background:var(--c)}
+.note{font-family:Literata,Georgia,serif;font-style:italic;color:var(--mute);margin:10px 0 0}
+.rmeta{color:var(--mute);font-size:13px;margin:14px 0 18px;display:flex;flex-wrap:wrap;gap:4px 14px;border-top:1px solid var(--line);padding-top:12px}
+.text{font-family:Literata,Georgia,serif;font-size:18px;line-height:1.7;overflow-wrap:anywhere}
+.text p{margin:0 0 1em}
+.text mark{background:var(--hi);color:inherit;border-radius:2px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 8px}
+.warn{font-size:13px;color:var(--mute)}
+.back{display:none}
+.empty{padding:40px max(16px,3vw);color:var(--mute);max-width:60ch}
+.empty h2{color:var(--ink);font-size:20px;margin:0 0 8px}
+.state{padding:28px max(16px,3vw);max-width:62ch}
+.state h2{font-size:20px;margin:0 0 8px}
+.state p{color:var(--mute);margin:0 0 12px}
+.drop{border:1.5px dashed var(--line);border-radius:12px;padding:16px;margin-top:14px}
+.load{height:3px;background:linear-gradient(90deg,var(--dia),var(--nug));transform-origin:left;transform:scaleX(var(--p,0));transition:transform .3s}
+@media(prefers-reduced-motion:reduce){.load{transition:none}}
+@media(min-width:900px){main{grid-template-columns:minmax(340px,440px) minmax(0,1fr)}.list{border-right:1px solid var(--line)}.reader{display:block}.card .q{-webkit-line-clamp:4}}
+.inl{border-bottom:1px solid var(--line);border-left:3px solid var(--c);background:var(--bg)}
+.inl .rd{padding-top:14px}
+.card[aria-expanded=true]{background:color-mix(in srgb,var(--dia) 8%,var(--bg))}
+.close{display:none}
+.endmark{margin:4px 0 0;padding-top:10px;border-top:1px dashed var(--line);color:var(--mute);font-size:13px;text-align:center}.endmark.done{color:var(--ink);font-weight:600}
+.copies{font-size:13px;color:var(--mute);margin:10px 0 0}
+.tps{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
+.tp{border:1px solid var(--line);background:var(--soft);border-radius:999px;padding:4px 10px;font-size:13px;min-height:30px}
+.tp small{color:var(--mute)}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 12px 10px 16px;display:flex;gap:12px;align-items:center;z-index:9;box-shadow:0 6px 24px rgba(0,0,0,.25);max-width:calc(100vw - 32px)}
+.toast button{background:none;border:0;color:inherit;font-weight:700;text-decoration:underline;min-height:36px}
+.toast[hidden]{display:none}
+.sync{font-size:12px;color:var(--mute)}
+@media(max-width:899px){body.reading .tiers,body.reading .strip,body.reading .ctl{display:none}body.reading .close{display:inline-block}body.reading #refresh{display:none}}
+@media(max-width:600px){.fl select{flex:1 1 100%}.top h1{font-size:18px}.top .btn{margin-left:auto}.fresh{display:none}.grade{font-size:30px}.text{font-size:17px}.ctl input[type=search]{flex-basis:100%}.ftog{display:inline-block}.fl{display:none;width:100%;flex-wrap:wrap;gap:8px}.fl.open{display:flex}.fl select{flex:1 1 100%}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="g-diamond" viewBox="0 0 32 32"><path d="M9 6h14l6 7-13 15L3 13z" fill="var(--dia)"/><path d="M3 13h26M9 6l3 7 4 15 4-15 3-7M12 13l4-7 4 7" fill="none" stroke="var(--bg)" stroke-width="1.2" stroke-linejoin="round" opacity=".7"/><path d="M9 6h14l-3 7h-8z" fill="#fff" opacity=".35"/></symbol>
+<symbol id="g-near" viewBox="0 0 32 32"><path d="M9 6h14l6 7-13 15L3 13z" fill="none" stroke="var(--near)" stroke-width="2.2" stroke-linejoin="round"/><path d="M3 13h26" stroke="var(--near)" stroke-width="1.6"/><path d="M3 13h26L16 28z" fill="var(--near)" opacity=".45"/></symbol>
+<symbol id="g-nugget" viewBox="0 0 32 32"><path d="M6 19c-2-5 2-10 7-11 3-3 9-2 11 1 4 1 6 6 4 10-1 5-7 7-12 6-5 1-9-1-10-6z" fill="var(--nug)"/><path d="M12 11c3-2 7-2 9 0" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none" opacity=".5"/><circle cx="21" cy="19" r="1.6" fill="var(--bg)" opacity=".35"/></symbol>
+<symbol id="g-short" viewBox="0 0 32 32"><path d="M10 19c-1-4 2-7 5-7 2-2 6-1 7 1 3 1 3 5 2 7-1 3-4 4-7 4-4 0-6-2-7-5z" fill="var(--short)"/><path d="M14 14c2-1 4-1 5 0" stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none" opacity=".55"/></symbol>
+<symbol id="g-family" viewBox="0 0 32 32"><circle cx="12" cy="10" r="4.2" fill="var(--fam)"/><path d="M4 26c0-5 3.6-9 8-9s8 4 8 9z" fill="var(--fam)"/><circle cx="21.5" cy="12" r="3.4" fill="var(--fam)" opacity=".6"/><path d="M15 26c.4-4.2 3.2-7.4 6.5-7.4S28 21.8 28 26z" fill="var(--fam)" opacity=".6"/></symbol>
+<symbol id="g-gold" viewBox="0 0 32 32"><g fill="var(--gold)"><circle cx="9" cy="12" r="2.4"/><circle cx="17" cy="9" r="1.6"/><circle cx="23" cy="14" r="2.8"/><circle cx="13" cy="19" r="2"/><circle cx="20" cy="22" r="1.7"/><circle cx="8" cy="23" r="1.3"/><circle cx="26" cy="21" r="1.1"/></g></symbol>
+</svg>
+<header class="top">
+  <svg width="26" height="26" aria-hidden="true"><use href="#g-diamond"/></svg>
+  <h1>Corpus reader</h1>
+  <div class="fresh" id="fresh">Connecting to your Google Drive…</div>
+  <button class="btn close" id="close" type="button">✕ Close story</button>
+  <button class="btn" id="refresh" type="button">Refresh</button>
+</header>
+<div class="load" id="load"></div>
+<nav class="tiers" id="tiers" aria-label="Type"></nav>
+<div class="strip" id="strip" aria-hidden="true"></div>
+<div class="ctl">
+  <input type="search" id="q" placeholder="Search the accounts, communities, notes" aria-label="Search">
+  <select id="sort" aria-label="Sort">
+    <option value="rating">Best rated</option>
+    <option value="pred">Predicted rating</option>
+    <option value="onset">Onset score</option>
+    <option value="insight">Insight score</option>
+    <option value="new">Newest</option>
+    <option value="old">Oldest</option>
+    <option value="long">Longest</option>
+    <option value="short">Shortest</option>
+  </select>
+  <button class="btn ftog" id="ftog" type="button" aria-expanded="false" aria-controls="fl">Filters</button>
+  <div class="fl" id="fl">
+  <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
+  <select id="sub" aria-label="Community"><option value="">All communities</option></select>
+  <button class="chip" id="f-retro" type="button" aria-pressed="false">Looking back</button>
+  <button class="chip" id="f-current" type="button" aria-pressed="false">Onset as it happened</button>
+  <button class="chip" id="f-judged" type="button" aria-pressed="false">Judged only</button>
+  <button class="chip" id="f-star" type="button" aria-pressed="false">★ Starred</button>
+  <button class="chip" id="f-unread" type="button" aria-pressed="false">Unread only</button>
+  <button class="chip" id="f-hidden" type="button" aria-pressed="false">Hidden</button>
+  </div>
+  <span class="count" id="count"></span>
+  <span class="sync" id="sync"></span>
+</div>
+<main>
+  <section class="list" id="list" aria-label="Accounts"></section>
+  <article class="reader" id="reader" aria-live="polite"></article>
+</main>
+<div class="toast" id="toast" role="status" hidden><span id="toastmsg"></span><button type="button" id="undo">Undo</button></div>
+<input type="file" id="file" accept=".json,.csv" multiple hidden>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SERVER = "Google Drive";
+const TIERS = [["all","All"],["diamond","Diamonds"],["near","Near-diamonds"],["nugget","Nuggets"],["short","Short nuggets"],["gold","Gold dust"],["family","Family accounts"]];
+const TNAME = {diamond:"Diamond",near:"Near-diamond",nugget:"Nugget",short:"Short nugget",gold:"Gold dust",family:"Family account"};
+const TCOL = {diamond:"var(--dia)",near:"var(--near)",nugget:"var(--nug)",short:"var(--short)",gold:"var(--gold)",family:"var(--fam)"};
+// what an account describes: Gemini's tags when it judged the post, otherwise these keyword rules (rougher)
+const TOPICS = [
+  ["voices","Voices & hallucinations",1,[/\bhear(?:d|ing)? (?:voices?|whispers?|my name|someone)/,/\bvoices? (?:told|telling|said|saying|in my head|would|were)/,/\bhallucinat/,/\bsaw (?:things|shadows?|people|figures?|faces) (?:that|who)/]],
+  ["persecution","Persecution & paranoia",1,[/\bparanoi/,/\bpersecut/,/\bbeing (?:watched|followed|tracked|poisoned|monitored|spied on)/,/\bout to get me/,/\bgang ?stalk/,/\bplot(?:ting)? against/,/\bpoison(?:ed|ing)? (?:me|my food|my drink)/]],
+  ["reference","Reference & special meaning",1,[/\bideas? of reference|\breferential/,/\b(?:messages?|signs?) (?:meant )?(?:for|to) me/,/\b(?:tv|radio|songs?|news|people) (?:was|were) (?:talking|speaking) (?:about|to) me/,/\beverything (?:had|was) (?:a )?(?:meaning|connected|a sign)/,/\b(?:hidden|special|secret) meaning/,/\bsynchronicit/]],
+  ["grandiosity","Grandiosity & mania",1,[/\bgrandios/,/\bmanic\b|\bmania\b|\bhypomani/,/\bi was (?:god|jesus|the messiah|a prophet|chosen|invincible|a genius|immortal)/,/\b(?:special|secret) mission\b|\bsave the world/,/\bracing thoughts/,/\bspending spree|\beuphori/]],
+  ["thought","Thought insertion, broadcast & mind-reading",1,[/\bthought (?:insertion|broadcast|withdrawal)/,/\b(?:read|reading|hear|hearing) my (?:mind|thoughts)/,/\bbroadcast\w* my thoughts/,/\bthoughts (?:were )?(?:put|inserted|being put|taken) (?:in|into|out)/,/\btelepath/,/\bthoughts (?:weren't|were not) my own/]],
+  ["passivity","Passivity & being controlled",1,[/\b(?:something|someone|they|it) (?:was|were) controlling (?:me|my)/,/\bmind control/,/\bpuppet/,/\bimplant(?:ed|s)?\b|\bmicrochip/,/\bnot in control of my (?:body|actions|movements)/,/\bmade me (?:do|say|move) things/]],
+  ["religious","Religious & spiritual",2,[/\bgod\b/,/\bjesus|\bchrist\b/,/\bsatan|\bthe devil|\bdemons?\b/,/\bangels?\b/,/\bmessiah|\bprophet/,/\bspiritual/,/\brapture|\bend times|\bapocalyps|\bantichrist/,/\bpossess(?:ed|ion)/]],
+  ["unreality","Derealisation & depersonalisation",1,[/\bdereali[sz]|\bdepersonali[sz]/,/\bnothing (?:felt|seemed|was) real/,/\bfelt like (?:a|i was in a) (?:dream|movie|simulation|video game)/,/\bliving in a (?:simulation|dream|movie|video game)/,/\bdetached from (?:myself|reality|my body)/,/\bwatching myself from/]],
+  ["catatonia","Catatonia",1,[/\bcatatoni/,/\bcouldn't move\b|\bfroze for hours/,/\bstopped (?:talking|moving|speaking) (?:for|completely)/,/\bmutism|\bwent mute/,/\bstupor/,/\bwaxy|\bposturing/]],
+  ["negative","Negative symptoms",1,[/\bnegative symptoms?/,/\bflat affect|\bblunted/,/\banhedoni/,/\bavolition|\bamotivation/,/\bcouldn't feel (?:anything|emotions?)/,/\bemotionally (?:numb|flat|dead)/,/\bpoverty of speech|\balogia/]],
+  ["disorganised","Disorganisation",1,[/\bdisorgani[sz]/,/\bword salad/,/\bthought disorder/,/\bcouldn't (?:form sentences|follow a conversation|think straight|string a sentence)/,/\bincoherent/,/\bthoughts (?:were|felt) (?:jumbled|scrambled|fragmented)/]],
+  ["substance","Substance-linked",1,[/\bweed\b|\bcannabis|\bmarijuana|\bthc\b|\bedibles?\b/,/\blsd\b|\bacid trip|\bshrooms|\bpsilocybin|\bmushrooms\b|\bdmt\b|\bpsychedelic/,/\bmeth\b|\bamphetamine|\bcocaine|\bketamine|\bmdma|\bspice\b/,/\b(?:drug|substance)[- ]induced/]],
+  ["perinatal","Postpartum & perinatal",1,[/\bpost-?partum|\bperinatal|\bpuerperal/,/\bafter (?:giving birth|the birth)/,/\bwhile pregnant|\bduring (?:my )?pregnancy/]],
+  ["prodrome","Early warning signs",1,[/\bprodrom/,/\bfirst signs?\b|\bearly (?:signs?|warning)|\bwarning signs?/,/\bin the (?:weeks|months|days) (?:before|leading up)/,/\bcrept up|\bslowly (?:started|began)|\bsubtle/,/\bbefore it (?:got bad|all started|started)/]],
+  ["suicidality","Suicidal thoughts & self-harm",1,[/\bsuicid/,/\bkill (?:myself|himself|herself)/,/\bend(?:ed)? my (?:own )?life|\btake my (?:own )?life/,/\bself[- ]harm|\bcutting myself/,/\bwanted to die/]],
+  ["insight","Insight returning & recovery",2,[/\binsight\b/,/\brealised|\brealized/,/\blooking back|\bin hindsight/,/\bnow i (?:know|understand|realise|realize)/,/\brecover(?:ed|y|ing)|\bremission/,/\bi'm (?:doing )?(?:much )?(?:better|well|stable) now/]],
+  ["treatment","Medication & treatment",2,[/\bantipsychotics?|\bmeds\b|\bmedication/,/\babilify|\baripiprazole|\brisperid|\bolanzapine|\bzyprexa|\bquetiapine|\bseroquel|\bclozapine|\bhaloperidol|\bhaldol|\binvega|\bpaliperidone/,/\blithium|\bdepakote|\bvalproate|\blamotrigine|\blamictal/,/\bpsychiatrist|\btherap(?:y|ist)/,/\bside effects?|\bdepot|\binjection/]],
+  ["hospital","Hospital, police & involuntary care",1,[/\bhospitali[sz]/,/\bpsych(?:iatric)? (?:ward|hospital|unit)|\binpatient/,/\bsectioned|\binvoluntar|\b5150\b|\bbaker act|\bcommitted me|\bgot committed/,/\bpolice\b|\bcops\b|\barrested/,/\brestrain(?:ed|ts)|\bsedated/]],
+];
+const TLAB = Object.fromEntries(TOPICS.map(t => [t[0], t[1]]));
+function kwTopics(x){ const t = (x || "").toLowerCase(); return TOPICS.filter(([, , need, rx]) => rx.reduce((n, r) => n + (r.test(t) ? 1 : 0), 0) >= need).map(t => t[0]); }
+const store = {get(k,d){try{return JSON.parse(localStorage.getItem("pcr:"+k)) ?? d}catch{return d}},set(k,v){try{localStorage.setItem("pcr:"+k,JSON.stringify(v))}catch{}}};
+const S = {recs:[], tier:store.get("tier","diamond"), sort:store.get("sort","rating"), q:"", sub:"", retro:false, current:false, judged:false, star:false, stars:new Set(store.get("stars",[])), hidden:new Set(store.get("hidden",[])), read:new Set(store.get("read",[])), unread:false, showHidden:false, topic:"", dups:0, shown:50, view:[], cur:null, man:null};
+
+const tierOf = r => r.c === "family" ? "family" : r.s != null && r.s >= 9 ? "diamond" : r.s != null && r.s >= 8 ? "near" : r.c;
+const rating = r => r.s ?? r.p ?? (r.c === "family" ? r.h ?? 0 : 0);
+const year = d => (d || "").slice(0, 4);
+const fmt = n => Number(n || 0).toLocaleString();
+
+function prep(r){ r.t = tierOf(r); r.lx = (r.x + " " + (r.sub||"") + " " + (r.n||"")).toLowerCase(); r.tops = (r.tp && r.tp.length ? r.tp.filter(t => TLAB[t]) : kwTopics(r.x)); r.topSrc = r.tp && r.tp.length ? "Gemini" : "keywords"; return r; }
+
+// ---------- data from Google Drive (the viewer's own connector; nothing is stored in this page)
+function b64text(b){ const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new TextDecoder().decode(u); }
+function textOf(res){
+  for (const b of res?.content || []){
+    const r = b.resource || (b.blob || b.text ? b : null);
+    if (r?.blob) return b64text(r.blob);
+    if (b.type === "resource" && typeof r?.text === "string") return r.text;
+  }
+  const seen = new Set();
+  const dig = v => { if (!v || typeof v !== "object" || seen.has(v)) return null; seen.add(v);
+    for (const [k, x] of Object.entries(v)){
+      if (typeof x === "string" && /^(blob|base64Content|content|data)$/.test(k) && x.length > 8){ try { const t = b64text(x); if (/^\s*[\[{]/.test(t)) return t; } catch {} if (/^\s*[\[{]/.test(x)) return x; }
+      const d = dig(x); if (d) return d; }
+    return null; };
+  const t = dig(res?.structuredContent) || dig(res?.payload) || (typeof res?.payload === "string" && /^\s*[\[{]/.test(res.payload) ? res.payload : null);
+  if (t) return t;
+  throw Object.assign(new Error("Drive returned the file in a form this page doesn't recognise"), {code:"format"});
+}
+let mcp = null;
+async function call(tool, input, force){
+  const opts = tool === "download_file_content" ? {cache:{staleTime:300000, gcTime:604800000, refresh:!!force}} : {cache:false};
+  try { return await mcp.callTool(SERVER, tool, input, opts); }
+  catch (e){ if (e?.retryable){ await new Promise(r => setTimeout(r, (e.retryAfterMs || 1500) + Math.random()*800)); return mcp.callTool(SERVER, tool, input, opts); } throw e; }
+}
+function filesOf(res){ const p = res?.payload; return (p && (p.files || p.items)) || []; }
+async function load(force){
+  setLoad(.05);
+  try { mcp = mcp || await window.claude?.use?.("mcp"); } catch { mcp = null; }
+  if (!mcp){ showState("offline"); setLoad(0); return; }
+  try {
+    const found = filesOf(await call("search_files", {query:"title = 'browser_manifest.json' and trashed = false", orderBy:"modifiedTime desc", pageSize:10, excludeContentSnippets:true}));
+    if (!found.length){ showState("nodata"); setLoad(0); return; }
+    const mf = found[0];
+    const man = JSON.parse(textOf(await call("download_file_content", {fileId:mf.id}, true)));
+    S.man = man; setLoad(.15);
+    const sib = filesOf(await call("search_files", {query:`parentId = '${String(mf.parentId).replace(/'/g,"")}' and title contains 'browser_' and trashed = false`, pageSize:100, excludeContentSnippets:true}));
+    const ids = Object.fromEntries(sib.map(f => [f.title || f.name, f.id]));
+    const recs = [], seenK = new Set(); let i = 0;
+    for (const sh of man.shards || []){
+      const id = ids[sh.name]; i++;
+      if (!id) continue;
+      const data = JSON.parse(textOf(await call("download_file_content", {fileId:id}, force)));
+      for (const r of data.records || []) if (!seenK.has(r.k)){ seenK.add(r.k); recs.push(prep(r)); }
+      S.recs = dedupe(recs.slice()); setLoad(.15 + .85 * i / man.shards.length);
+      if (i === 1 || i === man.shards.length) render(); else renderCounts();
+    }
+    freshLine(); render(); setTimeout(() => setLoad(0), 600);
+  } catch (e){ setLoad(0); showError(e); }
+}
+function setLoad(p){ $("#load").style.setProperty("--p", p); }
+function freshLine(){
+  const m = S.man; if (!m) return;
+  const when = m.generated ? new Date(m.generated).toLocaleString([], {weekday:"short", hour:"numeric", minute:"2-digit"}) : "?";
+  $("#fresh").textContent = `${m.run || "run"} · data from ${when} · ${fmt(S.recs.length)} accounts${m.note ? " · " + m.note : ""}`;
+}
+function showError(e){
+  const code = e?.code || "";
+  const msg = {
+    needs_reauth:["Google Drive needs reconnecting","Reconnect Google Drive in claude.ai Settings → Connectors, then tap Refresh."],
+    server_not_connected:["Google Drive isn't connected","Add the Google Drive connector in claude.ai Settings → Connectors, then tap Refresh."],
+    selection_required:["Choose which Google Drive to use","Claude asked which Drive connector this page should use. Pick one, then tap Refresh."],
+    not_in_manifest:["This page isn't allowed to read your Drive","It needs permission to search and download your files. Tap Refresh to be asked again."],
+    approval_required:["Waiting for your permission","Tap Refresh and allow the page to read your Google Drive."],
+    blocked_by_policy:["Your organisation blocks this","Google Drive access from pages is turned off for your account."],
+    server_unavailable:["Google Drive didn't answer","It's usually brief. Tap Refresh in a minute."],
+    format:["Couldn't read the data files", e?.message || ""],
+  }[code] || ["Couldn't load the data", (e?.message || String(e)).slice(0, 200)];
+  showState("error", msg);
+}
+function showState(kind, msg){
+  const body = {
+    offline:["Open this page in Claude to read your data","It reads the reader files the corpus runs save to your Google Drive, using your own Drive connector, so the accounts never live in this page. You can also load the files directly:"],
+    nodata:["No reader files in your Drive yet","Runs from v9 save browser_manifest.json and browser_NN.json files at every save. You can also load files directly:"],
+    error:msg,
+  }[kind];
+  $("#fresh").textContent = body[0];
+  $("#list").innerHTML = `<div class="state"><h2>${esc(body[0])}</h2><p>${esc(body[1])}</p><div class="drop"><button class="btn" id="pick" type="button">Load files from this device</button><p class="warn">browser_*.json, or the run's diamonds / nuggets / short_nuggets / gold_dust CSVs.</p></div></div>`;
+  $("#pick").onclick = () => $("#file").click();
+}
+
+// ---------- local files (fallback)
+function parseCSV(t){ const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < t.length; i++){ const c = t[i];
+    if (q){ if (c === '"'){ if (t[i+1] === '"'){ f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true; else if (c === ","){ row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r"){ if (c === "\r" && t[i+1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c; }
+  if (f || row.length){ row.push(f); rows.push(row); }
+  const h = rows.shift() || []; return rows.filter(r => r.length === h.length).map(r => Object.fromEntries(h.map((k, i) => [k, r[i]])));
+}
+function fromCSV(rows, name){
+  const cat = /short/.test(name) ? "short" : /gold/.test(name) ? "gold" : "nugget";
+  return rows.filter(r => r.item_key && (cat !== "nugget" || !r.label || r.label === "nugget")).map(r => ({k:r.item_key, c:cat, s:r.judge_score ? +r.judge_score : null, p:null,
+    st:r.stance || "", o:+r.onset || 0, i:+r.insight || 0, ph:+r.phenomenology || 0, a:+r.articulacy || 0, n:r.judge_note || "", jb:r.judged_by || "",
+    h:+(r.nugget_score || r.diamond_prescore) || null, sub:r.subreddit, d:r.date, kd:r.kind, w:+r.words || 0, v:r.found_via, u:r.pseudo_id, g:r.self_disclosed_group, x:r.text || ""}));
+}
+$("#file").onchange = async ev => {
+  const by = new Map(S.recs.map(r => [r.k, r]));
+  for (const f of ev.target.files){
+    const t = await f.text();
+    let recs = [];
+    try { recs = f.name.endsWith(".csv") ? fromCSV(parseCSV(t), f.name) : (JSON.parse(t).records || []); } catch {}
+    for (const r of recs){ const old = by.get(r.k); by.set(r.k, old && old.s != null && r.s == null ? old : {...old, ...r}); }
+  }
+  S.recs = dedupe([...by.values()].map(prep)); S.man = {run:"files from this device", generated:new Date().toISOString()};
+  freshLine(); render();
+};
+
+// ---------- duplicates: cross-posts collapse into one entry (the best-rated copy)
+function dedupe(recs){
+  const norm = t => t.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const par = recs.map((_, i) => i);
+  const find = i => { while (par[i] !== i){ par[i] = par[par[i]]; i = par[i]; } return i; };
+  const first = new Map();
+  recs.forEach((r, i) => {
+    r.dup = false; r.copies = null;
+    let x = r.x || ""; const nl = x.indexOf("\n");
+    if (r.kd === "post" && nl > 0 && nl < 200) x = x.slice(nl + 1);
+    const n = norm(x), u = r.u || "?";
+    const keys = n.length < 120 ? (n.length >= 30 ? ["F" + n] : []) : [u + "|A" + n.slice(0, 160), u + "|B" + n.slice(-160), "AB" + n.slice(0, 160) + n.slice(-160)];
+    for (const k of keys){ if (first.has(k)) par[find(i)] = find(first.get(k)); else first.set(k, i); }
+  });
+  const groups = new Map();
+  recs.forEach((r, i) => { const g = find(i); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); });
+  let n = 0;
+  for (const g of groups.values()){
+    if (g.length < 2) continue;
+    g.sort((a, b) => (b.s != null) - (a.s != null) || rating(b) - rating(a) || b.w - a.w);
+    g[0].copies = g.slice(1); for (const r of g.slice(1)){ r.dup = true; n++; }
+  }
+  S.dups = n;
+  return recs;
+}
+
+// ---------- your curation (hidden and starred), synced between your devices through the page's own store
+let db = null; const docs = {hidden:"curation/hidden", stars:"curation/stars", read:"curation/read"}; const writing = {}; const timers = {};
+function saveLocal(){ store.set("stars", [...S.stars]); store.set("hidden", [...S.hidden]); store.set("read", [...S.read]); }
+function persist(name){
+  saveLocal(); if (!db) return;
+  clearTimeout(timers[name]);
+  timers[name] = setTimeout(async () => {
+    writing[name] = (writing[name] || Promise.resolve()).then(() => db.doc(docs[name]).set({keys:Object.fromEntries([...S[name]].map(k => [k, 1])), at:Date.now()}))
+      .catch(e => { $("#sync").textContent = e?.code === "invalid_argument" ? "Saved on this device only" : "Couldn't sync just now"; });
+  }, 400);
+}
+async function initSync(){
+  try { db = await window.claude?.use?.("db"); } catch { db = null; }
+  if (!db){ $("#sync").textContent = "Stars, hidden and read are saved on this device"; return; }
+  for (const name of Object.keys(docs)){
+    let firstSnap = true;
+    try {
+      db.doc(docs[name]).onSnapshot(snap => {
+        if (snap.metadata?.hasPendingWrites) return;
+        const remote = new Set(Object.keys((snap.exists && snap.data()?.keys) || {}));
+        if (firstSnap){ firstSnap = false; const extra = [...S[name]].some(k => !remote.has(k)); for (const k of S[name]) remote.add(k); S[name] = remote; if (extra) persist(name); }
+        else S[name] = remote;
+        saveLocal(); $("#sync").textContent = "Stars, hidden and read sync across your devices"; render(true);
+      }, () => { $("#sync").textContent = "Stars, hidden and read are saved on this device"; });
+    } catch { $("#sync").textContent = "Stars, hidden and read are saved on this device"; }
+  }
+}
+
+// ---------- filtering, sorting, rendering
+const SORTS = {
+  rating:(a,b) => (b.s != null) - (a.s != null) || rating(b) - rating(a),
+  pred:(a,b) => (b.p ?? rating(b)) - (a.p ?? rating(a)),
+  onset:(a,b) => (b.o ?? -1) - (a.o ?? -1) || rating(b) - rating(a),
+  insight:(a,b) => (b.i ?? -1) - (a.i ?? -1) || rating(b) - rating(a),
+  new:(a,b) => (b.d || "").localeCompare(a.d || ""), old:(a,b) => (a.d || "").localeCompare(b.d || ""),
+  long:(a,b) => b.w - a.w, short:(a,b) => a.w - b.w,
+};
+const wide = () => window.matchMedia("(min-width: 900px)").matches;
+function base(noTopic){ const q = S.q.trim().toLowerCase();
+  return S.recs.filter(r => !r.dup && (noTopic || !S.topic || r.tops.includes(S.topic)) && (S.showHidden ? S.hidden.has(r.k) : !S.hidden.has(r.k)) && (!S.sub || r.sub === S.sub)
+    && (!S.retro || r.st === "retrospective" || r.st === "mixed") && (!S.current || r.st === "current" || r.st === "mixed")
+    && (!S.judged || r.s != null) && (!S.star || S.stars.has(r.k)) && (!S.unread || !S.read.has(r.k) || r === S.cur) && (!q || r.lx.includes(q))); }
+function renderCounts(){
+  const b = base(); const n = {all:b.length}; for (const r of b) n[r.t] = (n[r.t] || 0) + 1;
+  $("#tiers").innerHTML = TIERS.map(([k, l]) => `<button class="tier" type="button" data-t="${k}" aria-pressed="${S.tier === k}">${k === "all" ? "" : `<svg width="22" height="22" aria-hidden="true"><use href="#g-${k}"/></svg>`}${l} <small>${fmt(n[k] || 0)}</small></button>`).join("");
+  const tot = TIERS.slice(1).reduce((s, [k]) => s + (n[k] || 0), 0) || 1;
+  $("#strip").innerHTML = TIERS.slice(1).map(([k]) => `<i style="flex:${Math.max(n[k] || 0, (n[k] ? tot * .015 : 0))};background:${TCOL[k]}"></i>`).join("");
+  $("#f-hidden").textContent = S.hidden.size ? `Hidden · ${fmt(S.hidden.size)}` : "Hidden";
+  return b;
+}
+function countLine(){ const nr = S.view.reduce((n, r) => n + S.read.has(r.k), 0);
+  $("#count").textContent = `${fmt(S.view.length)} shown${nr ? ` · ${fmt(nr)} read` : ""}${S.dups ? ` · ${fmt(S.dups)} duplicate${S.dups === 1 ? "" : "s"} merged` : ""}`; }
+function render(keep){
+  const b = renderCounts();
+  const subs = [...new Set(S.recs.map(r => r.sub).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, {sensitivity:"base"}));
+  const tc = {}; for (const r of base(true)) if (S.tier === "all" || r.t === S.tier) for (const t of r.tops) tc[t] = (tc[t] || 0) + 1;
+  $("#topic").innerHTML = `<option value="">All topics</option>` + TOPICS.map(([k, l]) => `<option value="${k}">${esc(l)} (${fmt(tc[k] || 0)})</option>`).join(""); $("#topic").value = S.topic;
+  const sel = $("#sub"); if (sel.options.length !== subs.length + 1) sel.innerHTML = `<option value="">All communities</option>` + subs.map(s => `<option value="${esc(s)}">r/${esc(s)}</option>`).join(""); sel.value = S.sub;
+  S.view = b.filter(r => S.tier === "all" || r.t === S.tier).sort(SORTS[S.sort] || SORTS.rating);
+  if (!keep) S.shown = 50;
+  countLine();
+  const nf = [S.topic, S.sub, S.retro, S.current, S.judged, S.star, S.unread, S.showHidden].filter(Boolean).length;
+  $("#ftog").textContent = nf ? `Filters · ${nf}` : "Filters";
+  if (!S.recs.length) return;
+  if (!S.view.length){ $("#list").innerHTML = `<div class="empty"><h2>Nothing matches</h2>${S.showHidden ? "Nothing is hidden." : "Try another type, or clear the search and filters."}</div>`; document.body.classList.remove("reading"); return; }
+  const wasOpen = !wide() && S.cur && document.querySelector(".inl");
+  $("#list").innerHTML = S.view.slice(0, S.shown).map(card).join("") + (S.view.length > S.shown ? `<button class="btn more" id="more" type="button">Show ${fmt(Math.min(50, S.view.length - S.shown))} more</button>` : "");
+  if (wide()){ if (!S.cur || !S.view.includes(S.cur)) open(S.view[0]); else mark(); }
+  else if (wasOpen && S.view.includes(S.cur)) open(S.cur, {noScroll:true});
+  else { S.cur = null; document.body.classList.remove("reading"); }
+}
+function pill(r){ const c = TCOL[r.t]; return r.s != null ? `<span class="pill j" style="--c:${c}">${r.s.toFixed(1)}</span>` : r.p != null ? `<span class="pill p" style="--c:${c}" title="Predicted, not yet judged">≈${r.p.toFixed(1)}</span>` : ""; }
+function snippet(r){ const x = r.x || ""; const nl = x.indexOf("\n"); const head = r.kd === "post" && nl > 0 && nl < 160 ? x.slice(0, nl) : "";
+  const rest = (head ? x.slice(nl) : x).replace(/\s+/g, " ").trim().slice(0, 420);
+  return (head ? `<b>${esc(head)}</b> ` : "") + esc(rest); }
+const stanceName = s => ({retrospective:"looking back", current:"as it happened", mixed:"mixed", other:"not first-person"}[s] || s);
+function card(r, i){
+  return `<button class="card${S.read.has(r.k) ? " read" : ""}" type="button" data-i="${i}" aria-current="${S.cur === r}" aria-expanded="false"><svg aria-hidden="true"><use href="#g-${r.t}"/></svg><div class="q">${snippet(r)}</div>${pill(r)}<div class="meta"><span>r/${esc(r.sub)}</span><span>${esc(r.kd)}</span><span>${esc(year(r.d))}</span><span>${fmt(r.w)} words</span>${r.st ? `<span>${esc(stanceName(r.st))}</span>` : ""}${r.copies ? `<span>+${r.copies.length} cross-post${r.copies.length > 1 ? "s" : ""}</span>` : ""}${S.stars.has(r.k) ? `<span class="star">★ starred</span>` : ""}${S.read.has(r.k) ? `<span class="rdmark">✓ read</span>` : ""}</div></button>`;
+}
+function mark(){ document.querySelectorAll(".card").forEach(c => c.setAttribute("aria-current", S.view[+c.dataset.i] === S.cur)); }
+function paras(x, q){ let h = esc(x); if (q.length > 2){ const re = new RegExp(esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"); h = h.replace(re, m => `<mark>${m}</mark>`); }
+  return h.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, "<br>")}</p>`).join(""); }
+function readerHTML(r){
+  const c = TCOL[r.t], q = S.q.trim(), idx = S.view.indexOf(r), hid = S.hidden.has(r.k), st = S.stars.has(r.k), rd = S.read.has(r.k);
+  const grade = r.c === "family" && r.s == null ? `<span>collateral account · ${r.h != null ? "family score " + r.h.toFixed(1) : "unrated"}</span>` : r.s != null ? `${r.s.toFixed(1)}<span> / 10 · judged${r.jb ? " by " + esc(r.jb.replace(/^google\//, "")) : ""}${r.aw ? " · awaiting check" : ""}</span>` : r.p != null ? `≈${r.p.toFixed(1)}<span> predicted, not yet judged</span>` : `<span>not rated</span>`;
+  const bars = r.s != null ? `<div class="bars">${[["Onset", r.o], ["Insight", r.i], ["Phenomenology", r.ph], ["Articulacy", r.a]].map(([l, v]) => `<div class="bar">${l} ${v ?? 0}/3<div><i style="width:${(v || 0) / 3 * 100}%"></i></div></div>`).join("")}</div>` : "";
+  const copies = r.copies ? `<p class="copies">Also posted in ${r.copies.map(x => "r/" + esc(x.sub)).join(", ")} — merged into this entry.</p>` : "";
+  const tps = r.tops.length ? `<div class="tps">${r.tops.map(t => `<button class="tp" type="button" data-topic="${t}">${esc(TLAB[t])}</button>`).join("")}<span class="sync">topics from ${r.topSrc}</span></div>` : "";
+  return `<div class="rd" style="--c:${c}">
+    <div class="rhead"><svg aria-hidden="true"><use href="#g-${r.t}"/></svg><div><div class="tname">${TNAME[r.t]}</div><div class="grade">${grade}</div></div></div>
+    ${bars}${r.n ? `<p class="note">“${esc(r.n)}”</p>` : ""}${tps}${copies}
+    <div class="rmeta"><span>r/${esc(r.sub)}</span><span>${esc(r.kd)}</span><span>${esc(r.d)}</span><span>${fmt(r.w)} words</span>${r.st ? `<span>${esc(stanceName(r.st))}</span>` : ""}<span>${esc(r.u)}</span>${r.g ? `<span>${esc(r.g.replace(/_/g, " "))}</span>` : ""}<span>found via ${esc(r.v)}</span></div>
+    <div class="text">${paras(r.x || "", q)}</div>
+    <div class="endmark${rd ? " done" : ""}" data-end>${rd ? "✓ Read" : "End of story"}</div>
+    <div class="acts"><button class="btn" data-act="star" type="button" aria-pressed="${st}">${st ? "★ Starred" : "☆ Star"}</button><button class="btn" data-act="hide" type="button">${hid ? "Unhide" : "Hide"}</button><button class="btn" data-act="copy" type="button">Copy text</button><button class="btn" data-act="read" type="button">${rd ? "Mark unread" : "Mark read"}</button>
+    <button class="btn" data-act="prev" type="button" ${idx <= 0 ? "disabled" : ""}>← Previous</button><button class="btn" data-act="next" type="button" ${idx < 0 || idx >= S.view.length - 1 ? "disabled" : ""}>Next →</button>${wide() ? "" : `<button class="btn" data-act="close" type="button">✕ Close</button>`}</div>
+    <p class="warn">Verbatim and searchable back to its author: paraphrase before sharing, and get ethics approval before publishing.</p></div>`;
+}
+function open(r, o = {}){
+  if (!r) return; S.cur = r;
+  if (wide()){ $("#reader").innerHTML = readerHTML(r); $("#reader").scrollTop = 0; mark(); watchEnd(); return; }
+  // phone: the story opens in place inside the list — no separate page, so nothing for "back" to undo
+  document.querySelector(".inl")?.remove();
+  document.querySelectorAll('.card[aria-expanded="true"]').forEach(c => c.setAttribute("aria-expanded", "false"));
+  let i = S.view.indexOf(r); if (i < 0) return;
+  if (i >= S.shown){ S.shown = i + 1; render(true); }
+  const el = document.querySelector(`.card[data-i="${i}"]`); if (!el) return;
+  el.setAttribute("aria-expanded", "true"); mark();
+  el.insertAdjacentHTML("afterend", `<div class="inl" style="--c:${TCOL[r.t]}">${readerHTML(r)}</div>`);
+  document.body.classList.add("reading");
+  if (!o.noScroll) el.scrollIntoView({block:"start"});
+  watchEnd();
+}
+function collapse(){
+  const inl = document.querySelector(".inl"); if (!inl) return;
+  stopWatch();
+  const cardEl = inl.previousElementSibling; inl.remove(); S.cur = null; mark();
+  cardEl?.setAttribute("aria-expanded", "false"); document.body.classList.remove("reading");
+  cardEl?.scrollIntoView({block:"center"});
+}
+// ---------- read: a story counts as read once its last line has stayed on screen, and it has been open
+// long enough to have been read (about 600 words a minute, 3 to 30 seconds)
+let readIO = null, readT = null, watchKey = null, openedAt = 0;
+const needMs = r => Math.min(30000, Math.max(3000, (r.w || 0) * 100));
+const inView = () => wide() ? "#reader" : ".inl";
+function stopWatch(){ clearTimeout(readT); readIO?.disconnect(); readIO = null; }
+function watchEnd(){
+  stopWatch(); const r = S.cur; if (!r) return;
+  if (watchKey !== r.k){ watchKey = r.k; openedAt = Date.now(); }
+  if (S.read.has(r.k) || !("IntersectionObserver" in window)) return;
+  const end = document.querySelector(inView() + " [data-end]"); if (!end) return;
+  readIO = new IntersectionObserver(es => {
+    clearTimeout(readT);
+    if (!es[es.length - 1].isIntersecting) return;
+    const tick = () => { if (S.cur !== r) return; const left = needMs(r) - (Date.now() - openedAt); if (left > 0){ readT = setTimeout(tick, left); return; } setRead(r, true); };
+    readT = setTimeout(tick, 1500);
+  }, {threshold:1});
+  readIO.observe(end);
+}
+function setRead(r, v){
+  v ? S.read.add(r.k) : S.read.delete(r.k); persist("read"); stopWatch();
+  const i = S.view.indexOf(r), el = document.querySelector(`.card[data-i="${i}"]`);
+  if (el){ const ex = el.getAttribute("aria-expanded"); el.outerHTML = card(r, i); document.querySelector(`.card[data-i="${i}"]`)?.setAttribute("aria-expanded", ex); }
+  if (S.cur === r){
+    const end = document.querySelector(inView() + " [data-end]"); if (end){ end.classList.toggle("done", v); end.textContent = v ? "✓ Read" : "End of story"; }
+    const b = document.querySelector(inView() + ' [data-act="read"]'); if (b) b.textContent = v ? "Mark unread" : "Mark read";
+  }
+  countLine();
+}
+function step(d){ const i = S.view.indexOf(S.cur) + d; if (i < 0 || i >= S.view.length) return; if (i >= S.shown){ S.shown = i + 1; render(true); }
+  open(S.view[i]); const el = document.querySelector(`.card[data-i="${i}"]`); if (el && wide()) el.scrollIntoView({block:"nearest"}); }
+let undoFn = null, toastT;
+function toast(msg, undo){ $("#toastmsg").textContent = msg; undoFn = undo; $("#undo").hidden = !undo; $("#toast").hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { $("#toast").hidden = true; undoFn = null; }, 6000); }
+$("#undo").onclick = () => { $("#toast").hidden = true; if (undoFn) undoFn(); undoFn = null; };
+function act(a){
+  const r = S.cur; if (!r && a !== "close") return;
+  if (a === "star"){ S.stars.has(r.k) ? S.stars.delete(r.k) : S.stars.add(r.k); persist("stars"); const i = S.view.indexOf(r); const el = document.querySelector(`.card[data-i="${i}"]`); if (el){ el.outerHTML = card(r, i); } open(r, {noScroll:true}); }
+  else if (a === "hide"){
+    const i = S.view.indexOf(r), was = S.hidden.has(r.k);
+    was ? S.hidden.delete(r.k) : S.hidden.add(r.k); persist("hidden");
+    const nxt = S.view[i + 1] || S.view[i - 1]; S.cur = wide() ? nxt : null; render(true);
+    toast(was ? "Back in the list" : "Hidden — find it under Filters → Hidden", () => { was ? S.hidden.add(r.k) : S.hidden.delete(r.k); persist("hidden"); S.cur = r; render(true); if (!wide()) open(r); });
+  }
+  else if (a === "read") setRead(r, !S.read.has(r.k));
+  else if (a === "copy"){ navigator.clipboard.writeText(r.x || "").then(() => toast("Copied — paraphrase before sharing"), () => toast("Copying is blocked here")); }
+  else if (a === "prev") step(-1); else if (a === "next") step(1); else if (a === "close") collapse();
+}
+document.addEventListener("click", e => { const b = e.target.closest("[data-act]"); if (b) act(b.dataset.act);
+  const t = e.target.closest("[data-topic]"); if (t){ S.topic = t.dataset.topic; S.cur = null; render(); $("#list").scrollTop = 0; toast(`Showing: ${TLAB[S.topic]}`, null); } });
+
+// ---------- events
+$("#tiers").onclick = e => { const b = e.target.closest(".tier"); if (!b) return; S.tier = b.dataset.t; store.set("tier", S.tier); S.cur = null; render(); $("#list").scrollTop = 0; };
+$("#list").onclick = e => { if (e.target.id === "more"){ S.shown += 50; render(true); return; } const c = e.target.closest(".card"); if (!c) return; const r = S.view[+c.dataset.i]; if (!wide() && S.cur === r && document.querySelector(".inl")) collapse(); else open(r); };
+$("#sort").value = S.sort;
+$("#sort").onchange = e => { S.sort = e.target.value; store.set("sort", S.sort); S.cur = null; render(); $("#list").scrollTop = 0; };
+$("#sub").onchange = e => { S.sub = e.target.value; render(); };
+$("#topic").onchange = e => { S.topic = e.target.value; S.cur = null; render(); $("#list").scrollTop = 0; };
+let tq; $("#q").oninput = e => { clearTimeout(tq); tq = setTimeout(() => { S.q = e.target.value; render(); }, 180); };
+for (const [id, key] of [["#f-retro","retro"],["#f-current","current"],["#f-judged","judged"],["#f-star","star"],["#f-unread","unread"],["#f-hidden","showHidden"]])
+  $(id).onclick = e => { S[key] = !S[key]; e.currentTarget.setAttribute("aria-pressed", S[key]); S.cur = null; render(); };
+$("#refresh").onclick = () => load(true);
+$("#close").onclick = collapse;
+$("#ftog").onclick = e => { const o = $("#fl").classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", o); };
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input,select,textarea")){ if (e.key === "Escape") e.target.blur(); return; }
+  if (e.key === "/"){ e.preventDefault(); $("#q").focus(); }
+  else if (e.key === "j") step(1); else if (e.key === "k") step(-1);
+  else if (e.key === "s" && S.cur) act("star"); else if (e.key === "h" && S.cur) act("hide"); else if (e.key === "u" && S.cur) act("read");
+  else if (e.key === "Escape") collapse();
+});
+const io = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) $("#more")?.click(); }, {root:null, rootMargin:"400px"});
+new MutationObserver(() => { const m = $("#more"); if (m) io.observe(m); }).observe($("#list"), {childList:true});
+renderCounts();
+initSync();
+load(false);
+}
+</script>
+</body>
+</html>

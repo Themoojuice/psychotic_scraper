@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Psychosis corpus</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;1,7..72,400&display=swap" rel="stylesheet">
+<style>
+/* Launcher for the corpus project. Same look as the reader: white / near-black, ice cyan, Figtree + Literata.
+   This page holds no data: the corpus lives in the owner's Google Drive. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1114);--ink:light-dark(#17191d,#e8e6e1);--mute:light-dark(#5b6168,#9da3aa);--line:light-dark(#e3e5e8,#262a30);--soft:light-dark(#f4f5f6,#171a1f);--dia:light-dark(#0a93b8,#62d2ee);--nug:light-dark(#a8780a,#e6b84c)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:36px max(18px,4vw) 56px}
+header{display:flex;align-items:center;gap:12px}
+header svg{width:34px;height:34px;flex:none}
+h1{font-size:26px;line-height:1.1;margin:0;letter-spacing:-.015em}
+.lede{font-family:Literata,Georgia,serif;font-size:18px;color:var(--mute);margin:14px 0 28px}
+.go{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+a.big{display:block;text-decoration:none;color:inherit;border:1px solid var(--line);border-radius:16px;padding:18px 18px 16px;background:var(--bg);transition:border-color .15s,background .15s}
+a.big:hover{border-color:var(--c);background:color-mix(in srgb,var(--c) 6%,var(--bg))}
+a.big:focus-visible{outline:2px solid var(--c);outline-offset:2px}
+a.big b{display:flex;align-items:center;gap:10px;font-size:19px;color:var(--c)}
+a.big b svg{width:26px;height:26px}
+a.big span{display:block;color:var(--mute);font-size:14.5px;margin-top:6px}
+.small{display:flex;flex-wrap:wrap;gap:8px 18px;margin:16px 2px 0;font-size:14.5px}
+.small a{color:var(--ink);text-underline-offset:3px}
+h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:40px 0 10px}
+ol{margin:0;padding-left:22px}
+li{margin:0 0 8px}
+li small{color:var(--mute)}
+.note{border-left:3px solid var(--line);padding:2px 0 2px 14px;color:var(--mute);font-size:14.5px}
+code{font-size:.92em;background:var(--soft);border-radius:5px;padding:1px 5px}
+footer{margin-top:40px;color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="g-diamond" viewBox="0 0 32 32"><path d="M9 6h14l6 7-13 15L3 13z" fill="var(--dia)"/><path d="M3 13h26M9 6l3 7 4 15 4-15 3-7M12 13l4-7 4 7" fill="none" stroke="var(--bg)" stroke-width="1.2" stroke-linejoin="round" opacity=".7"/><path d="M9 6h14l-3 7h-8z" fill="#fff" opacity=".35"/></symbol>
+<symbol id="g-nugget" viewBox="0 0 32 32"><path d="M6 19c-2-5 2-10 7-11 3-3 9-2 11 1 4 1 6 6 4 10-1 5-7 7-12 6-5 1-9-1-10-6z" fill="var(--nug)"/><path d="M12 11c3-2 7-2 9 0" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none" opacity=".5"/></symbol>
+</svg>
+<main>
+  <header><svg aria-hidden="true"><use href="#g-diamond"/></svg><h1>Psychosis corpus</h1></header>
+  <p class="lede">First-person accounts of psychosis and mania from Reddit, graded and sorted: diamonds, nuggets, gold dust and family accounts.</p>
+
+  <div class="go">
+    <a class="big" style="--c:var(--dia)" href="https://claude.ai/artifact/Mfb48d7HAPgyGo6WBnkoAn">
+      <b><svg aria-hidden="true"><use href="#g-diamond"/></svg>Open the reader</b>
+      <span>Opens in Claude and reads the latest save from your Google Drive. Stars, hidden and read stories sync between your devices.</span>
+    </a>
+    <a class="big" style="--c:var(--nug)" href="https://colab.research.google.com/github/Themoojuice/psychotic_scraper/blob/main/notebooks/psychosis_corpus_colab.ipynb">
+      <b><svg aria-hidden="true"><use href="#g-nugget"/></svg>Run a scrape session</b>
+      <span>Opens the latest notebook in Google Colab. By default it carries on the last run for 8 hours.</span>
+    </a>
+  </div>
+  <div class="small">
+    <a href="reader/">Reader without Claude</a>
+    <a href="https://github.com/Themoojuice/psychotic_scraper">Code on GitHub</a>
+    <a href="https://drive.google.com/drive/search?q=Psych_scrape">Psych_scrape in Drive</a>
+  </div>
+
+  <h2>Running a session</h2>
+  <ol>
+    <li>Tap <b>Run a scrape session</b>. If Colab warns the notebook wasn't written by Google, choose <b>Run anyway</b>.</li>
+    <li>Tap ▶ on each grey box, top to bottom. Box 2 asks for Google permission, then says whether it will <b>continue</b> the last run or start a new one.</li>
+    <li>Leave the tab open on a laptop that's plugged in and set not to sleep. <small>If it stops, open the link again and tap ▶ on each box: it picks up from the last save.</small></li>
+  </ol>
+
+  <h2>About the data</h2>
+  <p class="note">Nothing from the corpus is stored here or in the repository. Runs save to your own Google Drive, with usernames replaced by keyed hashes. Verbatim text can still be traced to its author: paraphrase before sharing, and get ethics approval before publishing. The <code>_private</code> folder in each run holds real usernames, so don't share it.</p>
+
+  <footer>Notebook v9.4 · data from the <a href="https://github.com/ArthurHeitmann/arctic_shift">Arctic Shift</a> Reddit archive</footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# Corpus data never goes in this public repository: it lives in Google Drive.
+data/
+_private*/
+*.duckdb
+*.duckdb.wal
+*.key
+*.parquet
+*.zst
+*.jsonl
+*.ndjson
+*.csv
+*.xlsx
+browser_*.json
+snapshot/
+exports/
+psychosis_runs/
+status.txt
+run_summary.md
+quote_bank.md
+
+# secrets
+.env
+*.env
+secrets*
+credentials*.json
+token*.json
+client_secret*.json
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+.ipynb_checkpoints/

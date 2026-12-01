@@ -1,0 +1,66 @@
+# psychosis-corpus configuration
+# Paths are relative to this file unless absolute.
+
+output_dir: data            # corpus.duckdb, exports/ and _private/ live here
+
+# Where to start looking. Membership here is NOT used as a diagnosis label —
+# users are labelled only by their own first-person disclosure statements.
+seed_subreddits:
+  labelled:                 # communities where self-disclosure is common
+    - schizophrenia
+    - Schizoaffective
+    - psychosis
+    - bipolar
+    - BipolarReddit
+    - bipolar2
+  unlabelled_test:          # high-prevalence, low-disclosure: keep as a test set
+    - Gangstalking
+    - TargetedIndividuals
+# Run `python -m corpus check-subs` to confirm each exists and see its size.
+
+date_range:
+  start: "2008-01"          # inclusive, YYYY-MM
+  end:   "2026-12"          # inclusive, YYYY-MM
+
+seed:
+  backend: local            # local | api | hf
+  kinds: [posts, comments]
+  local_dir: data/raw       # per-subreddit .zst / .jsonl / .ndjson files (backend: local)
+
+labelling:
+  # Who counts as a "labelled" user for history pulls and exports
+  min_high_disclosures: 1   # >=1 explicit "I was diagnosed with X" ...
+  min_medium_disclosures: 2 # ... or >=2 "I have X" / "my X" statements in separate items
+  include_low: false        # "I'm schizo" slang tier
+
+histories:
+  backend: api              # api | hf
+  kinds: [posts, comments]
+  max_authors: 300          # pilot size for the API; set null for everyone (use hf backend for big runs)
+  max_items_per_author: 3000  # per kind; caps runaway accounts. null = no cap
+  random_seed: 42
+
+api:
+  base_url: https://arctic-shift.photon-reddit.com
+  delay_seconds: 1.0        # pause between requests — it's a free one-person service
+  timeout_seconds: 60
+  page_limit: 100
+  max_retries: 8
+
+hf:
+  # The README of Dk587/arctic says it duplicates open-index/arctic; both are tried in order.
+  repo_ids: [open-index/arctic, Dk587/arctic]
+  local_snapshot_dir: null  # set if you've already downloaded data/ with snapshot_download
+  keep_downloads: false     # false = delete each ~200 MB shard after filtering
+
+export:
+  quote_bank_per_group: 40
+  review_sample_size: 200
+  min_quote_chars: 150
+  max_quote_chars: 900
+
+exclude_authors:
+  - "[deleted]"
+  - AutoModerator
+  - "[removed]"
+exclude_author_suffixes: [bot, Bot, BOT]
