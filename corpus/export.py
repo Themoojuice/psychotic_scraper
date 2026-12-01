@@ -180,9 +180,10 @@ def _nuggets(cfg: Config, store: Store, out: Path) -> None:
         "SELECT author, arg_max(grp, created_utc) FROM disclosures WHERE confidence IN ('high','medium') "
         "GROUP BY 1").fetchall())
     ranked = dedupe(rank_items(store))
+    tags = _tagger()
     header = ["rank", "label", "nugget_score", "pseudo_id", "self_disclosed_group", "subreddit", "date", "kind",
               "words", "upvotes", "vote_percentile", "hindsight_cues", "recovery_cues", "experience_cues",
-              "found_via", "item_key", "text"]
+              "found_via", "item_key", "keyword_topics", "text"]
 
     def row(i, d):
         import datetime as dt
@@ -193,7 +194,7 @@ def _nuggets(cfg: Config, store: Store, out: Path) -> None:
                 d["words"], d["votes"], d["vote_pct"], short(d["hindsight"]), short(d["recovery"]),
                 len(d["experience"]), d.get("source", ""),
                 "i_" + hashlib.sha256((key + d["kind"] + d["id"]).encode()).hexdigest()[:12],
-                scrub_py(d["text"])]
+                tags(d), scrub_py(d["text"])]
 
     nug = [d for d in ranked if d["label"] == "nugget" or (not d["label"] and d["hindsight"] and d["words"] > 300)]
     dust = [d for d in ranked if d["label"] == "gold dust"]
@@ -215,13 +216,54 @@ def _nuggets(cfg: Config, store: Store, out: Path) -> None:
             r[2] = d.get("family_pre", 0.0)                 # nugget_score column: the family-account score
             r[11] = short(d.get("family_cues", []))         # hindsight_cues column: the family cues
             w.writerow(r)
-    _diamonds(cfg, store, out, ranked, grp, key)
+    _diamonds(cfg, store, out, ranked, grp, key, tags)
+    _topic_summary(out, {"nuggets": [d for d in nug if d["label"] == "nugget"], "short_nuggets": short_n,
+                         "gold_dust": dust, "family": fam}, tags, store)
     log(f"  nuggets: {sum(1 for d in nug if d['label'] == 'nugget'):,} strong + "
         f"{sum(1 for d in nug if not d['label']):,} partial; short nuggets: {len(short_n):,}; gold dust: {len(dust):,}; "
         f"family accounts: {len(fam):,}")
 
 
-def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dict, key: str) -> None:
+_TAG_CACHE: dict = {}
+
+
+def _tagger():
+    """Keyword topics for an exported account, cached by item across checkpoints (the text never changes)."""
+    from .topics import join, keyword_topics
+
+    def tags(d) -> str:
+        k = (d["kind"], d["id"])
+        if k not in _TAG_CACHE:
+            if len(_TAG_CACHE) > 200_000:
+                _TAG_CACHE.clear()
+            _TAG_CACHE[k] = join(keyword_topics(d.get("text", "")))
+        return _TAG_CACHE[k]
+    return tags
+
+
+def _topic_summary(out: Path, groups: dict, tags, store: Store) -> None:
+    """topic_summary.csv: how many accounts in each category carry each topic (keyword tags), plus Gemini's tags."""
+    import csv
+    from .topics import TOPICS
+    counts = {name: {} for name in groups}
+    for name, rows in groups.items():
+        for d in rows:
+            for t in filter(None, tags(d).split(",")):
+                counts[name][t] = counts[name].get(t, 0) + 1
+    gem: dict = {}
+    for (tp,) in store.con.execute("SELECT topics FROM judgments WHERE topics IS NOT NULL AND topics <> ''").fetchall():
+        for t in filter(None, tp.split(",")):
+            gem[t] = gem.get(t, 0) + 1
+    with open(out / "topic_summary.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["topic", "label"] + list(groups) + ["judged_by_gemini"])
+        w.writerow(["(all)", "accounts in the category"] + [len(groups[n]) for n in groups] + [sum(gem.values()) and
+                   store.con.execute("SELECT count(*) FROM judgments").fetchone()[0]])
+        for slug, label, _, _ in TOPICS:
+            w.writerow([slug, label] + [counts[n].get(slug, 0) for n in groups] + [gem.get(slug, 0)])
+
+
+def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dict, key: str, tags=None) -> None:
     """Diamonds: judged by the language model when available (9-10 = diamond, 8 = near-diamond),
     otherwise the strictest heuristic shortlist."""
     import csv
@@ -252,7 +294,8 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
         rows = [("diamond (unjudged shortlist)", (None,) * 10, d) for d in cands[:100]]
     header = ["rank", "tier", "judge_score", "stance", "onset", "insight", "phenomenology", "articulacy", "judge_note",
               "judged_by", "diamond_prescore", "pseudo_id", "self_disclosed_group", "subreddit", "date", "kind",
-              "words", "found_via", "onset_cues", "insight_cues", "item_key", "topics", "text"]
+              "words", "found_via", "onset_cues", "insight_cues", "item_key", "topics", "keyword_topics", "text"]
+    tags = tags or _tagger()
     with open(out / "diamonds.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(header)
@@ -263,7 +306,7 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
                         dt.datetime.fromtimestamp(d["created_utc"], dt.timezone.utc).date().isoformat(), d["kind"],
                         d["words"], d.get("source", ""), short(d.get("onset", [])), short(d.get("insight", [])),
                         "i_" + hashlib.sha256((key + d["kind"] + d["id"]).encode()).hexdigest()[:12],
-                        j[9] or "", scrub_py(d["text"])])
+                        j[9] or "", tags(d), scrub_py(d["text"])])
     n_d = sum(1 for t, _, _ in rows if t.startswith("diamond"))
     log(f"  diamonds: {n_d:,} ({'judged' if judged else 'heuristic shortlist'}); {len(judged):,} posts judged")
 
@@ -364,6 +407,8 @@ Keep `_private/` off cloud sync and out of git.
 | review_sample.csv | Random sample of disclosures, stratified by confidence. Mark y/n to estimate labeller precision before trusting the labels |
 | unlabelled_test.parquet | Posts from the unlabelled_test subreddits by people who never self-disclosed — a held-out test set, not training data |
 | quote_bank.md | Experiential first-person passages for teaching. Paraphrase before use |
+| diamonds.csv, nuggets.csv, short_nuggets.csv, gold_dust.csv, family.csv | The graded accounts. `topics` is Gemini's tags (judged posts only); `keyword_topics` is the keyword rules' tags (every account) |
+| topic_summary.csv | How many accounts in each category carry each topic, plus how often Gemini used each tag |
 
 Groups: `sz_spectrum` (schizophrenia, schizoaffective, schizophreniform, delusional disorder,
 psychotic disorder), `bipolar` (I, II, unspecified), `other_psychosis` (substance-induced,

@@ -209,6 +209,8 @@ def test_v8_end_to_end_two_stage_threaded(tmp_path, monkeypatch):
     top = dia[1]
     assert top[h.index("tier")] == "diamond" and top[h.index("judged_by")] == "pro"
     assert top[h.index("stance")] == "retrospective" and top[h.index("topics")] == "voices,prodrome"
+    assert "keyword_topics" in h and "topics" in tabs                 # every account tagged; topic tally tab
+    assert tabs["topics"].cells[1][0] == "(all)" and len(tabs["topics"].cells) == 20
     assert "THIS SESSION" in " ".join(r[0] for r in tabs["README"].cells if r)
     run = tmp_path / "w" / links["run_name"]
     db = run / "data" / "_private" / "corpus.duckdb"

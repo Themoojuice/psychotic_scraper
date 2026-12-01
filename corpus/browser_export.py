@@ -13,7 +13,7 @@ serves a run in Colab and a one-off snapshot made from files already in Drive. U
 pseudonymised and text scrubbed by export.py.
 
 Record keys (short, to keep shards small):
-  k item key · c category (nugget | short | gold | family) · tp topics from the judge · s judge score (null if not judged) · p predicted score
+  k item key · c category (nugget | short | gold | family) · tp topics from the judge · kt keyword topics · s judge score (null if not judged) · p predicted score
   st stance · o/i/ph/a onset, insight, phenomenology, articulacy (0-3) · n judge note · jb judged by
   h heuristic score · sub community · d date · kd post|comment · w words · v found via · u pseudonym
   g self-disclosed group · x text
@@ -61,7 +61,8 @@ def _base(r: dict, cat: str) -> dict:
         text = text[:TEXT_CAP].rsplit(" ", 1)[0] + " […]"
     return {"k": r.get("item_key", ""), "c": cat, "s": None, "p": None, "sub": r.get("subreddit", ""),
             "d": r.get("date", ""), "kd": r.get("kind", ""), "w": _i(r.get("words")), "v": r.get("found_via", ""),
-            "u": r.get("pseudo_id", ""), "g": r.get("self_disclosed_group", ""), "x": text}
+            "u": r.get("pseudo_id", ""), "g": r.get("self_disclosed_group", ""), "x": text,
+            **({"kt": kt} if (kt := [t for t in (r.get("keyword_topics") or "").split(",") if t]) else {})}
 
 
 def build_records(export_dir: Path, predict=None) -> list[dict]:

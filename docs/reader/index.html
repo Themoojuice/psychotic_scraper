@@ -98,7 +98,13 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);min-height:0}
 .toast button{background:none;border:0;color:inherit;font-weight:700;text-decoration:underline;min-height:36px}
 .toast[hidden]{display:none}
 .sync{font-size:12px;color:var(--mute)}
-@media(max-width:899px){body.reading .tiers,body.reading .strip,body.reading .ctl{display:none}body.reading .close{display:inline-block}body.reading #refresh{display:none}}
+.runline{font-size:12.5px;color:var(--mute);padding:6px max(16px,3vw) 0;display:flex;align-items:center;gap:8px}
+.runline::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--mute);flex:none}
+.runline[data-state=running]::before{background:#2fa36b;box-shadow:0 0 0 3px color-mix(in srgb,#2fa36b 25%,transparent)}
+.runline[data-state=finished]::before{background:var(--dia)}
+.runline[hidden]{display:none}
+.gbtn{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;margin:4px 0 6px}
+@media(max-width:899px){body.reading .tiers,body.reading .strip,body.reading .ctl,body.reading .runline{display:none}body.reading .close{display:inline-block}body.reading #refresh{display:none}}
 @media(max-width:600px){.fl select{flex:1 1 100%}.top h1{font-size:18px}.top .btn{margin-left:auto}.fresh{display:none}.grade{font-size:30px}.text{font-size:17px}.ctl input[type=search]{flex-basis:100%}.ftog{display:inline-block}.fl{display:none;width:100%;flex-wrap:wrap;gap:8px}.fl.open{display:flex}.fl select{flex:1 1 100%}}
 </style>
 </head>
@@ -119,6 +125,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);min-height:0}
   <button class="btn" id="refresh" type="button">Refresh</button>
 </header>
 <div class="load" id="load"></div>
+<div class="runline" id="runline" hidden></div>
 <nav class="tiers" id="tiers" aria-label="Type"></nav>
 <div class="strip" id="strip" aria-hidden="true"></div>
 <div class="ctl">
@@ -161,7 +168,8 @@ const SERVER = "Google Drive";
 const TIERS = [["all","All"],["diamond","Diamonds"],["near","Near-diamonds"],["nugget","Nuggets"],["short","Short nuggets"],["gold","Gold dust"],["family","Family accounts"]];
 const TNAME = {diamond:"Diamond",near:"Near-diamond",nugget:"Nugget",short:"Short nugget",gold:"Gold dust",family:"Family account"};
 const TCOL = {diamond:"var(--dia)",near:"var(--near)",nugget:"var(--nug)",short:"var(--short)",gold:"var(--gold)",family:"var(--fam)"};
-// what an account describes: Gemini's tags when it judged the post, otherwise these keyword rules (rougher)
+// what an account describes: Gemini's tags when it judged the post, otherwise these keyword rules (rougher).
+// The scraper tags every account with the same rules (corpus/topics.py); this copy covers files loaded from a device.
 const TOPICS = [
   ["voices","Voices & hallucinations",1,[/\bhear(?:d|ing)? (?:voices?|whispers?|my name|someone)/,/\bvoices? (?:told|telling|said|saying|in my head|would|were)/,/\bhallucinat/,/\bsaw (?:things|shadows?|people|figures?|faces) (?:that|who)/]],
   ["persecution","Persecution & paranoia",1,[/\bparanoi/,/\bpersecut/,/\bbeing (?:watched|followed|tracked|poisoned|monitored|spied on)/,/\bout to get me/,/\bgang ?stalk/,/\bplot(?:ting)? against/,/\bpoison(?:ed|ing)? (?:me|my food|my drink)/]],
@@ -192,7 +200,9 @@ const rating = r => r.s ?? r.p ?? (r.c === "family" ? r.h ?? 0 : 0);
 const year = d => (d || "").slice(0, 4);
 const fmt = n => Number(n || 0).toLocaleString();
 
-function prep(r){ r.t = tierOf(r); r.lx = (r.x + " " + (r.sub||"") + " " + (r.n||"")).toLowerCase(); r.tops = (r.tp && r.tp.length ? r.tp.filter(t => TLAB[t]) : kwTopics(r.x)); r.topSrc = r.tp && r.tp.length ? "Gemini" : "keywords"; return r; }
+function prep(r){ r.t = tierOf(r); r.lx = (r.x + " " + (r.sub||"") + " " + (r.n||"")).toLowerCase();
+  const gem = (r.tp || []).filter(t => TLAB[t]);
+  r.tops = gem.length ? gem : r.kt ? r.kt.filter(t => TLAB[t]) : kwTopics(r.x); r.topSrc = gem.length ? "Gemini" : "keywords"; return r; }
 
 // ---------- data from Google Drive (the viewer's own connector; nothing is stored in this page)
 function b64text(b){ const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new TextDecoder().decode(u); }
@@ -219,29 +229,106 @@ async function call(tool, input, force){
   catch (e){ if (e?.retryable){ await new Promise(r => setTimeout(r, (e.retryAfterMs || 1500) + Math.random()*800)); return mcp.callTool(SERVER, tool, input, opts); } throw e; }
 }
 function filesOf(res){ const p = res?.payload; return (p && (p.files || p.items)) || []; }
+const qv = v => String(v ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+// ---------- Google sign-in: used when the page is opened outside Claude (e.g. the project's GitHub page).
+// Paste the OAuth client ID from Google Cloud here (it is not a secret). Empty = sign-in not offered.
+const GOOGLE_CLIENT_ID = "";
+const G_READ = "https://www.googleapis.com/auth/drive.readonly", G_APPDATA = "https://www.googleapis.com/auth/drive.appdata";
+const G = {token:null, exp:0, client:null, appdata:false};
+function gisLoad(){ return new Promise((ok, bad) => {
+  if (window.google?.accounts?.oauth2) return ok();
+  const el = document.createElement("script"); el.src = "https://accounts.google.com/gsi/client"; el.async = true;
+  el.onload = () => ok(); el.onerror = () => bad(Object.assign(new Error("Couldn't load Google sign-in"), {code:"g_script"}));
+  document.head.appendChild(el); }); }
+function gSignIn(){   // call straight from a tap, so the sign-in window isn't blocked
+  return new Promise((ok, bad) => {
+    try {
+      G.client = G.client || google.accounts.oauth2.initTokenClient({client_id:GOOGLE_CLIENT_ID, scope:G_READ + " " + G_APPDATA, callback:() => {}});
+      G.client.callback = r => {
+        if (r.error){ bad(Object.assign(new Error(r.error_description || r.error), {code:"g_denied"})); return; }
+        G.token = r.access_token; G.exp = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
+        G.appdata = !!google.accounts.oauth2.hasGrantedAllScopes?.(r, G_APPDATA); store.set("gsign", 1); ok();
+      };
+      G.client.error_callback = e => bad(Object.assign(new Error(e?.message || "The sign-in window was closed"), {code:"g_denied"}));
+      G.client.requestAccessToken({prompt: store.get("gsign", 0) ? "" : "consent"});
+    } catch (e){ bad(Object.assign(e instanceof Error ? e : new Error(String(e)), {code:"g_script"})); }
+  });
+}
+async function gapi(path, o = {}){
+  if (!G.token || Date.now() > G.exp){ G.token = null; throw Object.assign(new Error("Signed out"), {code:"g_expired"}); }
+  const base = o.upload ? "https://www.googleapis.com/upload/drive/v3/" : "https://www.googleapis.com/drive/v3/";
+  const res = await fetch(base + path, {method:o.method || "GET", headers:{Authorization:"Bearer " + G.token, ...(o.headers || {})}, body:o.body});
+  if (res.status === 401){ G.token = null; throw Object.assign(new Error("Signed out"), {code:"g_expired"}); }
+  if (!res.ok){ let m = ""; try { m = (await res.json())?.error?.message || ""; } catch {} throw Object.assign(new Error(m || "Google Drive said " + res.status), {code:res.status === 403 ? "g_forbidden" : "g_error"}); }
+  return o.text ? res.text() : res.json();
+}
+const gq = (q, extra = "") => "files?q=" + encodeURIComponent(q) + "&supportsAllDrives=true&includeItemsFromAllDrives=true" + extra;
+
+// ---------- where the reader files come from: one interface, two routes
+const SRC = {
+  mcp: {
+    async manifest(){ const f = filesOf(await call("search_files", {query:"title = 'browser_manifest.json' and trashed = false", orderBy:"modifiedTime desc", pageSize:10, excludeContentSnippets:true}))[0];
+      return f && {id:f.id, parent:f.parentId}; },
+    async list(parent, name){ return filesOf(await call("search_files", {query:`parentId = '${qv(parent)}' and title contains '${qv(name)}' and trashed = false`, pageSize:100, excludeContentSnippets:true}))
+      .map(f => ({id:f.id, name:f.title || f.name, mt:f.modifiedTime})); },
+    async text(id, force){ return textOf(await call("download_file_content", {fileId:id}, force)); },
+  },
+  google: {
+    async manifest(){ const r = await gapi(gq("name = 'browser_manifest.json' and trashed = false", "&orderBy=modifiedTime%20desc&pageSize=10&fields=files(id,parents)"));
+      const f = (r.files || [])[0]; return f && {id:f.id, parent:(f.parents || [])[0] || ""}; },
+    async list(parent, name){   // a folder shared with you may not show its parent: then match by name across your Drive
+      const q = (parent ? `'${qv(parent)}' in parents and ` : "") + `name contains '${qv(name)}' and trashed = false`;
+      const r = await gapi(gq(q, "&orderBy=modifiedTime%20desc&pageSize=200&fields=files(id,name,modifiedTime)"));
+      const seen = new Set(); return (r.files || []).filter(f => !seen.has(f.name) && seen.add(f.name)).map(f => ({id:f.id, name:f.name, mt:f.modifiedTime})); },
+    async text(id){ return gapi(`files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, {text:true}); },
+  },
+};
+let src = null;
+
 async function load(force){
   setLoad(.05);
-  try { mcp = mcp || await window.claude?.use?.("mcp"); } catch { mcp = null; }
-  if (!mcp){ showState("offline"); setLoad(0); return; }
+  if (!src){
+    try { mcp = mcp || await window.claude?.use?.("mcp"); } catch { mcp = null; }
+    if (mcp) src = SRC.mcp;
+    else if (GOOGLE_CLIENT_ID && G.token) src = SRC.google;
+  }
+  if (!src){ showState(GOOGLE_CLIENT_ID ? "google" : "offline"); setLoad(0); return; }
   try {
-    const found = filesOf(await call("search_files", {query:"title = 'browser_manifest.json' and trashed = false", orderBy:"modifiedTime desc", pageSize:10, excludeContentSnippets:true}));
-    if (!found.length){ showState("nodata"); setLoad(0); return; }
-    const mf = found[0];
-    const man = JSON.parse(textOf(await call("download_file_content", {fileId:mf.id}, true)));
+    const mf = await src.manifest();
+    if (!mf){ showState("nodata"); setLoad(0); return; }
+    const man = JSON.parse(await src.text(mf.id, true));
     S.man = man; setLoad(.15);
-    const sib = filesOf(await call("search_files", {query:`parentId = '${String(mf.parentId).replace(/'/g,"")}' and title contains 'browser_' and trashed = false`, pageSize:100, excludeContentSnippets:true}));
-    const ids = Object.fromEntries(sib.map(f => [f.title || f.name, f.id]));
+    runStatus(mf);
+    const sib = await src.list(mf.parent, "browser_");
+    const ids = Object.fromEntries(sib.map(f => [f.name, f.id]));
     const recs = [], seenK = new Set(); let i = 0;
     for (const sh of man.shards || []){
       const id = ids[sh.name]; i++;
       if (!id) continue;
-      const data = JSON.parse(textOf(await call("download_file_content", {fileId:id}, force)));
+      const data = JSON.parse(await src.text(id, force));
       for (const r of data.records || []) if (!seenK.has(r.k)){ seenK.add(r.k); recs.push(prep(r)); }
       S.recs = dedupe(recs.slice()); setLoad(.15 + .85 * i / man.shards.length);
       if (i === 1 || i === man.shards.length) render(); else renderCounts();
     }
     freshLine(); render(); setTimeout(() => setLoad(0), 600);
-  } catch (e){ setLoad(0); showError(e); }
+  } catch (e){ setLoad(0); if (e?.code === "g_expired"){ src = null; showState("google", null, "You were signed out after an hour, as Google does. Sign in again to carry on."); } else showError(e); }
+}
+// the run's status.txt: is it running, when was the last save, what has it found
+async function runStatus(mf){
+  const el = $("#runline");
+  try {
+    const f = (await src.list(mf.parent, "status.txt")).find(x => x.name === "status.txt"); if (!f) return;
+    const t = await src.text(f.id, true);
+    const saves = [...t.matchAll(/^(\d\d:\d\d)(?::\d\d)? save (\d+): ([^\n]*)/gm)]; const last = saves[saves.length - 1]; if (!last) return;
+    const done = t.lastIndexOf("DONE (") > Math.max(t.lastIndexOf("Resumed"), t.lastIndexOf("Started"));
+    const age = f.mt ? (Date.now() - Date.parse(f.mt)) / 60000 : null;
+    const state = done ? "Finished" : age != null && age < 25 ? "Running" : "Stopped";
+    const facts = last[3].replace(/\s*\([^)]*\)/g, "").split(" · ").slice(0, 2).join(" · ");
+    el.dataset.state = state.toLowerCase();
+    el.textContent = `${state} · save ${last[2]} at ${last[1]}${age != null && state !== "Running" ? ` (${age < 90 ? Math.round(age) + " min" : age < 2880 ? Math.round(age / 60) + " h" : Math.round(age / 1440) + " days"} ago)` : ""} · ${facts}`;
+    el.hidden = false;
+  } catch { el.hidden = true; }
 }
 function setLoad(p){ $("#load").style.setProperty("--p", p); }
 function freshLine(){
@@ -260,18 +347,29 @@ function showError(e){
     blocked_by_policy:["Your organisation blocks this","Google Drive access from pages is turned off for your account."],
     server_unavailable:["Google Drive didn't answer","It's usually brief. Tap Refresh in a minute."],
     format:["Couldn't read the data files", e?.message || ""],
+    g_denied:["Google sign-in didn't finish", "The sign-in window was closed or permission wasn't given. Try again, and allow the page to see your Drive files."],
+    g_forbidden:["Google blocked access", (e?.message || "") + " If you're not the project owner, ask them to add your Google account as a test user."],
+    g_script:["Couldn't reach Google sign-in", "Check the connection, or a blocker on accounts.google.com, then try again."],
+    g_error:["Google Drive had a problem", e?.message || "Try again in a minute."],
   }[code] || ["Couldn't load the data", (e?.message || String(e)).slice(0, 200)];
-  showState("error", msg);
+  showState(code.startsWith("g_") ? "google" : "error", msg);
 }
-function showState(kind, msg){
+function showState(kind, msg, note){
   const body = {
     offline:["Open this page in Claude to read your data","It reads the reader files the corpus runs save to your Google Drive, using your own Drive connector, so the accounts never live in this page. You can also load the files directly:"],
+    google:msg || ["Sign in to read your corpus", note || "This copy of the reader runs outside Claude. Sign in with the Google account that holds the corpus. The page only reads your Drive files, and keeps your stars and read marks in a private app folder in your own Drive. Nothing is stored here."],
     nodata:["No reader files in your Drive yet","Runs from v9 save browser_manifest.json and browser_NN.json files at every save. You can also load files directly:"],
     error:msg,
   }[kind];
   $("#fresh").textContent = body[0];
-  $("#list").innerHTML = `<div class="state"><h2>${esc(body[0])}</h2><p>${esc(body[1])}</p><div class="drop"><button class="btn" id="pick" type="button">Load files from this device</button><p class="warn">browser_*.json, or the run's diamonds / nuggets / short_nuggets / gold_dust CSVs.</p></div></div>`;
+  const g = kind === "google" ? `<button class="btn gbtn" id="gsign" type="button">Continue with Google</button>` : "";
+  $("#list").innerHTML = `<div class="state"><h2>${esc(body[0])}</h2><p>${esc(body[1])}</p>${g}<div class="drop"><button class="btn" id="pick" type="button">Load files from this device</button><p class="warn">browser_*.json, or the run's diamonds / nuggets / short_nuggets / gold_dust / family CSVs.</p></div></div>`;
   $("#pick").onclick = () => $("#file").click();
+  if (g){
+    const b = $("#gsign"); b.disabled = true;
+    gisLoad().then(() => { b.disabled = false; }, e => showError(e));
+    b.onclick = () => gSignIn().then(() => { src = SRC.google; gSyncInit(); load(true); }, e => showError(e));
+  }
 }
 
 // ---------- local files (fallback)
@@ -288,7 +386,7 @@ function fromCSV(rows, name){
   const cat = /short/.test(name) ? "short" : /gold/.test(name) ? "gold" : "nugget";
   return rows.filter(r => r.item_key && (cat !== "nugget" || !r.label || r.label === "nugget")).map(r => ({k:r.item_key, c:cat, s:r.judge_score ? +r.judge_score : null, p:null,
     st:r.stance || "", o:+r.onset || 0, i:+r.insight || 0, ph:+r.phenomenology || 0, a:+r.articulacy || 0, n:r.judge_note || "", jb:r.judged_by || "",
-    h:+(r.nugget_score || r.diamond_prescore) || null, sub:r.subreddit, d:r.date, kd:r.kind, w:+r.words || 0, v:r.found_via, u:r.pseudo_id, g:r.self_disclosed_group, x:r.text || ""}));
+    h:+(r.nugget_score || r.diamond_prescore) || null, tp:(r.topics || "").split(",").filter(Boolean), kt:r.keyword_topics ? r.keyword_topics.split(",").filter(Boolean) : undefined, sub:r.subreddit, d:r.date, kd:r.kind, w:+r.words || 0, v:r.found_via, u:r.pseudo_id, g:r.self_disclosed_group, x:r.text || ""}));
 }
 $("#file").onchange = async ev => {
   const by = new Map(S.recs.map(r => [r.k, r]));
@@ -332,7 +430,7 @@ function dedupe(recs){
 let db = null; const docs = {hidden:"curation/hidden", stars:"curation/stars", read:"curation/read"}; const writing = {}; const timers = {};
 function saveLocal(){ store.set("stars", [...S.stars]); store.set("hidden", [...S.hidden]); store.set("read", [...S.read]); }
 function persist(name){
-  saveLocal(); if (!db) return;
+  saveLocal(); if (src === SRC.google){ gSave(); return; } if (!db) return;
   clearTimeout(timers[name]);
   timers[name] = setTimeout(async () => {
     writing[name] = (writing[name] || Promise.resolve()).then(() => db.doc(docs[name]).set({keys:Object.fromEntries([...S[name]].map(k => [k, 1])), at:Date.now()}))
@@ -354,6 +452,31 @@ async function initSync(){
       }, () => { $("#sync").textContent = "Stars, hidden and read are saved on this device"; });
     } catch { $("#sync").textContent = "Stars, hidden and read are saved on this device"; }
   }
+}
+
+// Google mode: one small file, curation.json, in the app's private folder in your Drive (invisible in Drive itself)
+const gs = {id:null, timer:null, chain:Promise.resolve()};
+async function gSyncInit(){
+  if (!G.appdata){ $("#sync").textContent = "Stars, hidden and read are saved on this device"; return; }
+  try {
+    const r = await gapi("files?spaces=appDataFolder&q=" + encodeURIComponent("name = 'curation.json'") + "&fields=files(id)");
+    gs.id = (r.files || [])[0]?.id || null;
+    const remote = gs.id ? JSON.parse((await gapi(`files/${gs.id}?alt=media`, {text:true})) || "{}") : {};
+    let extra = !gs.id;
+    for (const name of Object.keys(docs)){ const set = new Set(Object.keys(remote[name] || {})); for (const k of S[name]) if (!set.has(k)){ set.add(k); extra = true; } S[name] = set; }
+    saveLocal(); if (extra) gSave();
+    $("#sync").textContent = "Stars, hidden and read sync through your Google Drive"; if (S.recs.length) render(true);
+  } catch { $("#sync").textContent = "Stars, hidden and read are saved on this device"; }
+}
+function gSave(){
+  if (!G.appdata) return;
+  clearTimeout(gs.timer);
+  gs.timer = setTimeout(() => { gs.chain = gs.chain.then(async () => {
+    const body = JSON.stringify({...Object.fromEntries(Object.keys(docs).map(n => [n, Object.fromEntries([...S[n]].map(k => [k, 1]))])), at:Date.now()});
+    if (gs.id) await gapi(`files/${gs.id}?uploadType=media`, {upload:true, method:"PATCH", headers:{"Content-Type":"application/json"}, body});
+    else { const fd = new FormData(); fd.append("metadata", new Blob([JSON.stringify({name:"curation.json", parents:["appDataFolder"]})], {type:"application/json"}));
+      fd.append("file", new Blob([body], {type:"application/json"})); gs.id = (await gapi("files?uploadType=multipart&fields=id", {upload:true, method:"POST", body:fd})).id; }
+  }).catch(e => { $("#sync").textContent = e?.code === "g_expired" ? "Signed out: changes are saved on this device until you sign in again" : "Couldn't sync just now"; }); }, 1200);
 }
 
 // ---------- filtering, sorting, rendering
@@ -509,6 +632,7 @@ let tq; $("#q").oninput = e => { clearTimeout(tq); tq = setTimeout(() => { S.q =
 for (const [id, key] of [["#f-retro","retro"],["#f-current","current"],["#f-judged","judged"],["#f-star","star"],["#f-unread","unread"],["#f-hidden","showHidden"]])
   $(id).onclick = e => { S[key] = !S[key]; e.currentTarget.setAttribute("aria-pressed", S[key]); S.cur = null; render(); };
 $("#refresh").onclick = () => load(true);
+if (!window.claude && GOOGLE_CLIENT_ID) gisLoad().catch(() => {});   // ready before the tap
 $("#close").onclick = collapse;
 $("#ftog").onclick = e => { const o = $("#fl").classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", o); };
 document.addEventListener("keydown", e => {

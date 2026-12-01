@@ -40,10 +40,16 @@ The link always opens the notebook on `main`, so pushing a rebuilt notebook upda
 
 ## The reader
 
-`docs/reader/index.html` is the same page as the Claude artifact. Opened in Claude, it reads the reader files from
-Google Drive through the viewer's own Drive connector, and syncs stars, hidden and read stories through the
-artifact's private store. Opened anywhere else (for example from the project page), it can load
-`browser_*.json` or the run CSVs from your device instead.
+`docs/reader/index.html` is the same page as the Claude artifact, with three ways in:
+- **In Claude:** reads the reader files from Google Drive through the viewer's own Drive connector; stars, hidden and
+  read stories sync through the artifact's private store.
+- **Anywhere else, with Google sign-in:** set `GOOGLE_CLIENT_ID` in the page (an OAuth client ID from Google Cloud,
+  not a secret; JavaScript origin `https://themoojuice.github.io`). It asks for read-only Drive access plus Drive's
+  private app folder, where it keeps stars, hidden and read stories (`curation.json`, invisible in Drive). While the
+  Google Cloud app is in testing mode, only accounts added as test users can sign in.
+- **Files from your device:** `browser_*.json` or the run CSVs.
+
+Both online routes also read the run's `status.txt` and show whether the scraper is running, finished or stopped.
 
 ## Changing the code
 

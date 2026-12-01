@@ -45,7 +45,11 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
-**What's new in v9.4**
+**What's new in v9.5**
+- **Every account is tagged with topics** (voices, persecution, catatonia, insight and so on): a keyword_topics column in
+  every tab and CSV, alongside Gemini's tags for the posts it judges, plus a **topics** tab counting each one.
+
+**From v9.4**
 - **Opens straight from GitHub,** so the link on the project page always runs the latest version.
 - **Keeps adding to the same corpus by default:** RESUME now starts on "resume latest", so a new session carries on
   the last run instead of starting an empty one.
