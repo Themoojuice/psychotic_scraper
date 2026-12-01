@@ -280,3 +280,30 @@ def test_no_judge_still_runs(tmp_path, monkeypatch):
     assert links["error"] is None
     dia = {t.title: t for t in gc.sheets[0].tabs}["diamonds"].cells
     assert len(dia) > 1 and dia[1][dia[0].index("tier")].startswith("diamond (unjudged")
+
+
+def test_learner_v96_parts_and_fallback():
+    """v9.6: sub-scores and unjudged texts feed the model; it still works without scikit-learn."""
+    rng = random.Random(5)
+    ds, ys, subs = [], [], []
+    for k in range(120):
+        good = k % 3 == 0
+        text = (NUGGET + (" It crept in slowly: the radio began to speak to me in particular." if good else
+                          " Anyway that's my two cents, hope it helps.")) + f" #{k}"
+        d = score_text(text)
+        d.update(text=text, kind="post", id=str(k))
+        ds.append(d)
+        ys.append(9.0 + rng.random() if good else 3.0 + 2 * rng.random())
+        subs.append([3, 3, 2, 2] if good else [1, 1, 1, 1])
+    pool = [NUGGET + f" unjudged {k} the radio spoke" for k in range(200)]
+    m = QualityModel(log=lambda s: None)
+    assert m.fit(ds, ys, subs=subs, unlabelled=pool)
+    p = m.predict(ds[:6])
+    assert all(1.0 <= v <= 10.0 for v in p) and p[0] > p[1] + 2
+    if m._sk:
+        assert m.parts == ["text", "parts", "cues"] and "sub-scores" in m.kind
+        assert m.top20 is not None and m.top20 > 0.59 and "top fifth" in m.summary()   # 24 slots for 40 nines
+    m2 = QualityModel(log=lambda s: None)
+    m2._sk = False                                   # as if scikit-learn were missing
+    assert m2.fit(ds, ys) and m2.kind == "cues only" and len(m2.predict(ds[:3])) == 3
+    assert QualityModel(log=lambda s: None).fit(ds[:10], ys[:10]) is False     # too few labels

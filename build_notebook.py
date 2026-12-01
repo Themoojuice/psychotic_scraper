@@ -45,7 +45,12 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
-**What's new in v9.5**
+**What's new in v9.6**
+- **A sharper learner.** The model that predicts Gemini's score (and so decides what gets judged and whose writing to
+  follow) was rebuilt and tested on the 628 posts judged so far: three in four diamonds now land in its top fifth,
+  up from three in five. It blends a word model, Gemini's sub-scores and decision trees on the writing cues.
+
+**From v9.5**
 - **Every account is tagged with topics** (voices, persecution, catatonia, insight and so on): a keyword_topics column in
   every tab and CSV, alongside Gemini's tags for the posts it judges, plus a **topics** tab counting each one.
 

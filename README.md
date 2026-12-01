@@ -26,6 +26,7 @@ exports, CSVs and reader files so they can't be committed by accident.
 | `corpus/` | The package: sources (Arctic Shift), lanes and learner (what to fetch next), judge (Gemini rubric), exports |
 | `docs/` | GitHub Pages site: the launcher (`index.html`) and a copy of the reader (`reader/`) |
 | `tests/` | `python -m pytest tests -q` |
+| `docs/learner.md` | How the learner that predicts Gemini's score was chosen, with its test results |
 | `build_notebook.py` | Rebuilds the notebook after changing `corpus/` |
 
 ## Running a scrape session (Google Colab, nothing to install)

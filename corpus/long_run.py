@@ -42,7 +42,7 @@ LONG_DEFAULTS = {
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v9.5"
+VERSION = "v9.6"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 

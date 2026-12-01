@@ -250,16 +250,22 @@ class Engine:
         if n < MIN_LABELS or (not force and self.since_fit < max(30, int(0.15 * n))):
             return
         rows = self.store.con.execute("""
-            SELECT j.kind, j.id, j.score, coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '')
+            SELECT j.kind, j.id, j.score, j.onset, j.insight, j.phenomenology, j.articulacy,
+                   coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '')
             FROM judgments j JOIN items i ON i.kind = j.kind AND i.id = j.id""").fetchall()
-        ds, ys = [], []
-        for kind, id_, score, text in rows:
+        ds, ys, subs = [], [], []
+        for kind, id_, score, o, ins, ph, ar, text in rows:
             d = dict(cached_score(self.store, kind, id_, text))
             d.update(kind=kind, id=id_, text=text)
             ds.append(d)
             ys.append(float(score))
+            subs.append([float(v or 0) for v in (o, ins, ph, ar)])
+        # unjudged candidates shape the vocabulary and latent topics (their scores are not used: there are none)
+        pool = [c.get("text", "") for c in self.cands.values()]
+        if len(pool) > 4000:
+            pool = self.rng.sample(pool, 4000)
         try:
-            ok = self.model.fit(ds, ys)
+            ok = self.model.fit(ds, ys, subs=subs, unlabelled=pool)
         except Exception as e:  # noqa: BLE001 — never let the learner stop the run
             self.log(f"  learner failed to train ({str(e)[:80]}); keeping the previous ranking")
             return
