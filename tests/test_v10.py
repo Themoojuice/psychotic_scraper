@@ -122,7 +122,7 @@ def test_tune_prefers_the_variant_that_agrees_with_brendan():
     assert cfg["variant"] in ("v10_reason_ex8", "v10_reason_ex8_x3") and cfg["chosen_by"] == "your grades"
     assert len(cfg["anchors"]) == 8 and cfg["gold_n"] == 25
     a, b = cfg["calibration"]
-    assert 1.6 <= b <= 1.8                       # the grader is compressed (0.5x); calibration stretches it back
+    assert b == 1.5 and a + 10 * b >= 9.5        # the grader is compressed (0.5x); equating stretches it back
     best = [r for r in cfg["report"] if r["variant"] == cfg["variant"]][0]
     assert best["n_gold"] == 17 and best["rho_gold"] > 0.8
     md = cg.report_md(cfg)
@@ -305,3 +305,19 @@ def test_tune_refuses_unreadable_replies():
     import pytest
     with pytest.raises(RuntimeError, match="couldn't be read"):
         cg.tune(Garbled(lambda t, p: 5), gold, silver[:12], variants=["v9", "v10"], workers=2, log=lambda m: None)
+
+
+def test_calibration_never_caps_out_diamonds():
+    """v10.1 fitted 2.89 + 0.60 x raw on weak agreement: a raw 10 became 8.9, so no diamonds were possible."""
+    import random as _r
+    rng = _r.Random(1)
+    his = [rng.randint(4, 9) for _ in range(17)]
+    raw = [rng.randint(2, 10) for _ in range(17)]          # barely related
+    assert cg.fit_calibration(raw, his) == (0.0, 1.0)       # too weak to calibrate on: own scale stands
+    good = [h + rng.choice([-1, 0, 0, 1]) - 1 for h in his]
+    a, b = cg.fit_calibration(good, his)
+    assert a + 10 * b >= 9.5 and 0.7 <= b <= 1.5
+    assert cg.sane_calibration([2.89, 0.60]) == (0.0, 1.0) and cg.sane_calibration([0.5, 1.0]) == (0.5, 1.0)
+    g = cg.grader_from_config(FakeAnthropic(lambda t, p: 10), {"variant": "v10", "calibration": [2.89, 0.6]},
+                              budget_usd=1, log=lambda m: None)
+    assert g.calibration == (0.0, 1.0) and g.rate("x")["score"] == 10

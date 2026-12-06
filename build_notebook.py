@@ -45,6 +45,12 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**Fixed in v10.2**
+- The calibration that lines Haiku's scores up with yours squashed them when agreement was weak (on your first 25
+  grades a perfect 10 came out as 8.9, so no new diamonds were possible). It now only stretches or shifts the scale
+  when Haiku and you agree reasonably, never caps it, and the next session repairs the scores already given (the
+  raw grades were kept). Tuning also weighs your grades and the older ones by how much evidence each holds.
+
 **Fixed in v10.1**
 - v10.0 left Haiku's built-in "thinking" on with a short reply limit, so most replies were cut off before the grades
   (about 3 in 4 failed). Thinking is now off unless a prompt version asks for it, cut-off replies are retried once,

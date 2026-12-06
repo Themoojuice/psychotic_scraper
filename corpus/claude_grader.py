@@ -442,15 +442,36 @@ def select_anchors(gold: list, k: int = 8) -> list:
     return order
 
 
-def fit_calibration(raw: list, target: list) -> tuple[float, float]:
-    """Least-squares line from the grader's raw scores onto his scale; slope kept sane, identity if too few."""
+def fit_calibration(raw: list, target: list, min_rho: float = 0.4) -> tuple[float, float]:
+    """Line the grader's scale up with his, without squashing it.
+
+    v10.1 fitted a least-squares line (raw -> his score). With weak agreement that line regresses to his mean:
+    on gs1 it came out as 2.89 + 0.60 x raw, so a perfect 10 became 8.9 and no post could ever reach a diamond.
+    Now: linear equating (match the mean and spread), only when the grader and he agree reasonably (rank
+    agreement >= min_rho on >= 15 posts); otherwise the grader's own scale stands. A raw 10 always reaches 9.5+."""
     import numpy as np
     x, y = np.asarray(raw, float), np.asarray(target, float)
-    if len(x) < 10 or x.std() == 0:
+    if len(x) < 15 or x.std() == 0 or y.std() == 0:
         return 0.0, 1.0
-    b = float(np.clip(np.cov(x, y, bias=True)[0, 1] / x.var(), 0.6, 1.8))
+    rho = spearman(x, y)
+    if rho is None or rho < min_rho:
+        return 0.0, 1.0
+    b = float(np.clip(y.std() / x.std(), 0.7, 1.5))
     a = float(y.mean() - b * x.mean())
+    if a + 10 * b < 9.5:
+        a = 9.5 - 10 * b
     return round(a, 3), round(b, 3)
+
+
+def sane_calibration(cal) -> tuple[float, float]:
+    """A stored calibration that can't reach a diamond (or runs backwards) is replaced by the grader's own scale."""
+    try:
+        a, b = float(cal[0]), float(cal[1])
+    except (TypeError, ValueError, IndexError):
+        return 0.0, 1.0
+    if b <= 0 or a + 10 * b < 9.5 or a + 1 * b > 4:
+        return 0.0, 1.0
+    return a, b
 
 
 def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | None = None, workers: int = 4,
@@ -508,9 +529,11 @@ def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | 
         raise RuntimeError("the grader's replies couldn't be read (" + "; ".join(bad[:2])[:300] + ")")
 
     def obj(r):
+        # Each kind of agreement counts in proportion to how much evidence is behind it: 17 of his grades are a
+        # noisy yardstick (about +-0.3), so they get about a third of the say against 120 older grades.
         if use_gold and r["rho_gold"] is not None:
-            # his grades lead; the old Gemini grades only steady it (they agreed with his at about 0.3 on gs1)
-            return r["rho_gold"] + 0.25 * (r["rho_silver"] or 0.0)
+            wg = r["n_gold"] / (r["n_gold"] + 30.0)
+            return wg * r["rho_gold"] + (1 - wg) * (r["rho_silver"] or 0.0)
         return r["rho_silver"] if r["rho_silver"] is not None else -9.0
     best = max(usable, key=obj)
     for r in usable:            # within 0.02 of the best, the cheapest wins
@@ -524,7 +547,9 @@ def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | 
            "variant": best["variant"], "anchors": [{k: a.get(k) for k in ("k", "text", "score", "onset", "insight",
                                                                            "phenomenology", "articulacy", "stance",
                                                                            "note")} for a in anchors],
-           "calibration": list(cal), "temperature_ok": best["temperature_ok"], "thinking_ok": best["thinking_ok"],
+           "calibration": list(cal), "calibration_method": "equating (v10.2)",
+           "gold_pairs": [[round(b, 2), a] for a, b in gx],
+           "temperature_ok": best["temperature_ok"], "thinking_ok": best["thinking_ok"],
            "effort_ok": best["effort_ok"], "gold_n": len(gold),
            "chosen_by": "your grades" if use_gold else "the old grades (you hadn't graded enough yet)",
            "tuning_usd": round(spent[0], 4), "report": report}
@@ -540,8 +565,12 @@ def _f(x) -> str:
 def grader_from_config(client, cfg: dict | None, budget_usd: float, spent_usd: float = 0.0, log=print,
                        on_spend=None, model: str | None = None) -> Grader:
     cfg = cfg or {}
+    cal = cfg.get("calibration")
+    if cal is not None and tuple(sane_calibration(cal)) != tuple(float(c) for c in cal):
+        log(f"  grader: stored calibration {cal} can't reach a diamond score; using the grader's own scale instead")
+        cal = (0.0, 1.0)
     return Grader(client, model=model or cfg.get("model") or MODEL, variant=cfg.get("variant") or DEFAULT_VARIANT,
-                  anchors=cfg.get("anchors"), calibration=cfg.get("calibration"), budget_usd=budget_usd,
+                  anchors=cfg.get("anchors"), calibration=cal, budget_usd=budget_usd,
                   spent_usd=spent_usd, temperature_ok=cfg.get("temperature_ok", True),
                   thinking_ok=cfg.get("thinking_ok", True), effort_ok=cfg.get("effort_ok", True), log=log,
                   on_spend=on_spend)
@@ -563,7 +592,8 @@ def report_md(cfg: dict) -> str:
         "examples) and with the older Gemini grades. With twenty-odd posts the uncertainty on agreement with you is "
         "roughly ±0.3, so treat small differences as ties.", "",
         *rows, "",
-        f"Calibration onto your scale: score = {a:+.2f} + {b:.2f} × raw score (clamped to 1–10).",
+        f"Calibration onto your scale: score = {a:+.2f} + {b:.2f} × raw score (clamped to 1–10). It is applied only "
+        "when the grader agrees with you at 0.4 or better; otherwise the grader's own scale stands.",
         f"Tuning cost: US${cfg.get('tuning_usd', 0):.2f}.", ""])
 
 
