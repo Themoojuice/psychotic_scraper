@@ -35,20 +35,41 @@ def code(text, cid, form=True):
 
 
 INTRO = f"""
-# Psychosis / bipolar first-person corpus: {VERSION}, self-tuning, with a live reader
+# Psychosis / bipolar first-person corpus: {VERSION}, graded by Claude Haiku, with a live reader
 
 Runs on its own for as many hours as you set, hunting for the best first-person accounts of psychosis and mania.
 - **Diamonds:** the very best accounts, describing the subtle onset of symptoms or reflecting with deep insight on an
-  episode. Gemini (built into Colab, no key needed) grades them against a rubric: onset, insight, phenomenology,
-  articulacy. A score of 9–10 makes a diamond. A new **stance** column says whether it looks back on an episode or
+  episode. **Claude Haiku** grades them against a rubric (onset, insight, phenomenology, articulacy), tuned on your own
+  blind grades. A score of 9–10 makes a diamond. A **stance** column says whether it looks back on an episode or
   describes an onset as it happened.
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
-**What's new in v9.6**
-- **A sharper learner.** The model that predicts Gemini's score (and so decides what gets judged and whose writing to
-  follow) was rebuilt and tested on the 628 posts judged so far: three in four diamonds now land in its top fifth,
-  up from three in five. It blends a word model, Gemini's sub-scores and decision trees on the writing cues.
+**What's new in v10**
+- **Claude does the grading, through your own API key.** Haiku 5.5 costs about US$0.05 per million words-worth of
+  tokens in bulk, so the whole backlog costs a few dollars, paid from the monthly API credits that come with Claude Max.
+  Spending stops at MAX_SPEND_USD (US$5 unless you change it). Gemini is no longer used.
+- **Tuned on your grades.** Your 25 blind grades from the reader (gold_grades.json in the run folder) are used to try
+  several prompt versions; the one that agrees with you best is kept, and its scores are lined up with your scale.
+  The comparison is saved as grader_tuning.md.
+- **One scale.** Everything Gemini graded is re-graded (the old grade is kept alongside), and the best unjudged
+  candidates are graded in bulk through Anthropic's half-price batch service, which carries over between sessions.
+- **Knows when to stop.** Collecting ends early once new posts stop yielding strong nuggets (STOP_WHEN_DRY), and the
+  rest of the session finishes the grading.
+
+**One-time setup: your Anthropic API key (about 5 minutes)**
+1. On claude.ai **in a web browser** (not the app): Settings → Billing → **API credits** → link a Claude Console
+   organisation. Pick it carefully: you can't change the link yourself later. Credits can take a few days to appear.
+2. At **platform.claude.com** (Claude Console, same login): API keys → **Create key**. Copy it. Don't paste it anywhere
+   else, including into a chat.
+3. Here in Colab: the **key icon** in the left bar (Secrets) → **Add new secret** → name `ANTHROPIC_API_KEY`, value: the
+   key → switch on **Notebook access**.
+Step 2 below makes one tiny test call (a fraction of a cent) and tells you whether the key and credits work.
+
+**From v9.6**
+- **A sharper learner.** The model that predicts the grade (and so decides what gets graded and whose writing to
+  follow) blends a word model, the sub-scores and decision trees on the writing cues: three in four diamonds land in
+  its top fifth.
 
 **From v9.5**
 - **Every account is tagged with topics** (voices, persecution, catatonia, insight and so on): a keyword_topics column in
@@ -59,10 +80,6 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Keeps adding to the same corpus by default:** RESUME now starts on "resume latest", so a new session carries on
   the last run instead of starting an empty one.
 - **Finds your Drive folder by name** (Psych_scrape unless you change DRIVE_FOLDER_NAME), so no folder ID is needed.
-
-**From v9.3**
-- **Easier on Colab's AI allowance:** Gemini Flash only by default (Pro re-grading is optional), so the allowance lasts.
-- **Optional own key:** a Gemini API key saved as the Colab secret GEMINI_API_KEY is used instead of the allowance.
 
 **From v9**
 - **Family accounts.** Relatives and partners describing someone else's psychosis or mania get their own category
@@ -86,7 +103,8 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
   hourly.
 
 **To run:**
-1. Leave the settings as they are (8 hours, carrying on the latest run) or change RUN_HOURS.
+1. Do the one-time key setup above. Leave the settings as they are (8 hours, carrying on the latest run) or change
+   RUN_HOURS.
 2. Tap ▶ on each grey box in turn, top to bottom. Step 2 asks for Google permission, then says whether it will
    continue the last run or start a new one.
 3. Leave the tab open on a laptop that's plugged in and set not to sleep. If it does stop, open this link again and
@@ -106,8 +124,14 @@ DRIVE_FOLDER_ID = "{FOLDER_ID}"  #@param {{type:"string"}}
 RUN_HOURS = 8  #@param {{type:"slider", min:0.5, max:12, step:0.5}}
 RESUME = "resume latest"  #@param ["resume latest", "new run", "auto"]
 USE_AI_JUDGE = True  #@param {{type:"boolean"}}
+GRADER = "claude haiku"  #@param ["claude haiku", "colab gemini", "none"]
+MAX_SPEND_USD = 5.0  #@param {{type:"number"}}
+TUNE_GRADER = "auto"  #@param ["auto", "always", "never"]
+BULK_GRADE_LIMIT = 25000  #@param {{type:"integer"}}
+REGRADE_OLD = True  #@param {{type:"boolean"}}
+STOP_WHEN_DRY = 30  #@param {{type:"integer"}}
 USE_PRO_CONFIRM = False  #@param {{type:"boolean"}}
-JUDGE_WORKERS = 2  #@param {{type:"integer"}}
+JUDGE_WORKERS = 3  #@param {{type:"integer"}}
 CHECKPOINT_MINUTES = 15  #@param {{type:"integer"}}
 SHEET_EVERY_MINUTES = 60  #@param {{type:"integer"}}
 SAVE_RESUME_DB = True  #@param {{type:"boolean"}}
@@ -123,16 +147,21 @@ END = "2026-11"  #@param {{type:"string"}}
 #@markdown **DRIVE_FOLDER_NAME**: the Drive folder runs go into, found by name (made if it doesn't exist). DRIVE_FOLDER_ID, if filled in, wins.<br>
 #@markdown **RESUME**: "resume latest" keeps adding to the most recent run, even one that finished (a new run starts only if there is none).
 #@markdown "new run" always starts fresh; "auto" carries on only a run that was cut off before finishing.<br>
-#@markdown **JUDGE_WORKERS**: how many Gemini gradings run at once alongside the downloads.<br>
-#@markdown **USE_PRO_CONFIRM**: also re-grade 7+ posts with Gemini Pro. Off by default: Pro used up Colab's AI allowance within an hour.<br>
-#@markdown **Your own Gemini key (optional):** save it as a Colab secret named GEMINI_API_KEY (key icon in the left bar) and allow notebook access; the judge then uses it instead of Colab's built-in allowance.<br>
+#@markdown **GRADER**: "claude haiku" uses your Colab secret ANTHROPIC_API_KEY (see the setup above). "colab gemini" is the old v9 judge.<br>
+#@markdown **MAX_SPEND_USD**: the most Claude may spend on this run, across all its sessions. US$5 grades roughly 40,000 posts.<br>
+#@markdown **TUNE_GRADER**: "auto" re-tunes whenever there are more of your grades than last time (10-30 min, about US$0.50).<br>
+#@markdown **BULK_GRADE_LIMIT**: the most posts sent in bulk per session (re-grades first, then the most promising candidates).<br>
+#@markdown **REGRADE_OLD**: re-grade everything Gemini graded, so the whole corpus is on one scale (the old grade is kept).<br>
+#@markdown **STOP_WHEN_DRY**: stop collecting when fewer than this many strong nuggets turn up per 10,000 new posts (over about an hour); 0 never stops early.<br>
+#@markdown **JUDGE_WORKERS**: how many gradings run at once alongside the downloads.<br>
+#@markdown **USE_PRO_CONFIRM**: colab gemini only: also re-grade 7+ posts with Gemini Pro.<br>
 #@markdown **SAVE_RESUME_DB**: saves the working database (real usernames) to a private subfolder so a run can resume.
 """
 
 INSTALL = f"""
 #@title 1 · Install (about 30 seconds)
 import base64, io, subprocess, sys, zipfile, pathlib
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "duckdb>=1.1", "zstandard", "gspread>=5", "google-genai"], check=True)
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "duckdb>=1.1", "zstandard", "gspread>=5", "google-genai", "anthropic>=0.40"], check=True)
 PKG_B64 = "{PKG_B64}"
 pkg_dir = pathlib.Path("/content/psychosis_corpus_pkg")
 pkg_dir.mkdir(parents=True, exist_ok=True)
@@ -143,7 +172,9 @@ for _m in [m for m in sys.modules if m == "corpus" or m.startswith("corpus.")]:
     del sys.modules[_m]          # if an older version was loaded in this session, use this one
 import duckdb, corpus.long_run  # noqa: F401
 # if the Settings box was skipped, fall back to its defaults
-for _k, _v in dict(DRIVE_FOLDER_NAME="Psych_scrape", DRIVE_FOLDER_ID="{FOLDER_ID}", RUN_HOURS=8, RESUME="resume latest", USE_AI_JUDGE=True, USE_PRO_CONFIRM=False, JUDGE_WORKERS=2,
+for _k, _v in dict(DRIVE_FOLDER_NAME="Psych_scrape", DRIVE_FOLDER_ID="{FOLDER_ID}", RUN_HOURS=8, RESUME="resume latest", USE_AI_JUDGE=True, USE_PRO_CONFIRM=False, JUDGE_WORKERS=3,
+                   GRADER="claude haiku", MAX_SPEND_USD=5.0, TUNE_GRADER="auto", BULK_GRADE_LIMIT=25000,
+                   REGRADE_OLD=True, STOP_WHEN_DRY=30,
                    CHECKPOINT_MINUTES=15, SHEET_EVERY_MINUTES=60, SAVE_RESUME_DB=True, MODE="quality first",
                    EXTRA_ASK_SUBS="AskReddit, NoStupidQuestions, TooAfraidToAsk",
                    FAMILY_SUBS="SchizoFamilies, BipolarSOs, family_of_bipolar",
@@ -185,16 +216,29 @@ r.raise_for_status()
 meta = (r.json().get("data") or [{}])[0].get("_meta", {})
 print(f"✓ Arctic Shift archive reachable (r/schizophrenia: {meta.get('num_posts', '?'):,} posts, "
       f"{meta.get('num_comments', '?'):,} comments in the archive)")
-_own_key = False
-try:
-    from google.colab import userdata as _ud
-    _own_key = bool(_ud.get("GEMINI_API_KEY"))
-except Exception:  # noqa: BLE001
-    pass
-if not USE_AI_JUDGE:
-    print("– Gemini judging is switched off (collecting only)")
-elif _own_key:
-    print("✓ Gemini judge: your own API key (Colab secret GEMINI_API_KEY)")
+if not USE_AI_JUDGE or str(GRADER).startswith("none"):
+    print("– Grading is switched off (collecting only)")
+elif str(GRADER).startswith("claude"):
+    from corpus import claude_grader as _cg
+    _key = _cg.api_key()
+    if not _key:
+        print("✗ No ANTHROPIC_API_KEY in Colab's secrets (or notebook access is off). Collecting will run, but nothing\\n"
+              "  gets graded. Do the one-time key setup at the top, then run this box again.")
+    else:
+        try:
+            _m = _cg.make_client(_key).messages.create(model=_cg.MODEL, max_tokens=5,
+                                                      messages=[{"role": "user", "content": "Reply with the word OK"}])
+            print(f"✓ Claude grader: key works ({_cg.MODEL} replied); spending capped at US${float(MAX_SPEND_USD):.2f}")
+        except Exception as _e:  # noqa: BLE001
+            _t = str(_e)
+            if "credit balance" in _t.lower():
+                print("✗ The key works but its Console organisation has no credits yet. Claim the Max plan's API credits\\n"
+                      "  (claude.ai in a browser → Settings → Billing → API credits; they can take a few days to arrive).")
+            elif "authentication" in _t.lower() or "x-api-key" in _t.lower() or "401" in _t:
+                print("✗ Anthropic didn't accept the key. Make a new one at platform.claude.com → API keys and save it\\n"
+                      "  again as the secret ANTHROPIC_API_KEY.")
+            else:
+                print(f"✗ Claude test call failed: {_t[:200]}")
 else:
     try:
         from google.colab import ai as _ai
@@ -214,6 +258,15 @@ except Exception:  # noqa: BLE001
     _latest = None
 if _r:
     print(f"✓ Will CONTINUE {_r['folder_name']}" + (f" (it had reached {_r['last_save']})" if _r.get("last_save") else ""))
+    if str(GRADER).startswith("claude"):
+        from corpus.gexport import list_children as _lc
+        _gold = [f for f in _lc(drive, _r["folder_id"], "gold_grades.json") if f["name"] == "gold_grades.json"]
+        _conf = [f for f in _lc(drive, _r["folder_id"], "grader_config.json") if f["name"] == "grader_config.json"]
+        print("✓ Your blind grades are in the run folder: the grader tunes on them" if _gold else
+              "– Your blind grades aren't in the run folder yet: it tunes on the older grades for now, and re-tunes\\n"
+              "  next session once they're there (finish grading in the reader, then tell Claude)")
+        if _conf:
+            print("  (a tuned grader from an earlier session is there too)")
 elif _latest and _mode == "auto":
     print(f"✓ Will start a NEW run ({_latest['folder_name']} finished, so there's nothing to resume)")
 else:
@@ -225,7 +278,8 @@ RUN = """
 from corpus.long_run import run_long
 from IPython.display import Markdown, display
 settings = dict(DRIVE_FOLDER_ID=DRIVE_FOLDER_ID, RUN_HOURS=RUN_HOURS, RESUME=RESUME, USE_AI_JUDGE=USE_AI_JUDGE,
-                USE_PRO_CONFIRM=USE_PRO_CONFIRM,
+                USE_PRO_CONFIRM=USE_PRO_CONFIRM, GRADER=GRADER, MAX_SPEND_USD=MAX_SPEND_USD, TUNE_GRADER=TUNE_GRADER,
+                BULK_GRADE_LIMIT=BULK_GRADE_LIMIT, REGRADE_OLD=REGRADE_OLD, STOP_WHEN_DRY=STOP_WHEN_DRY,
                 JUDGE_WORKERS=JUDGE_WORKERS, CHECKPOINT_MINUTES=CHECKPOINT_MINUTES,
                 SHEET_EVERY_MINUTES=SHEET_EVERY_MINUTES, SAVE_RESUME_DB=SAVE_RESUME_DB, MODE=MODE,
                 EXTRA_ASK_SUBS=EXTRA_ASK_SUBS, FAMILY_SUBS=FAMILY_SUBS, LABELLED_SUBS=LABELLED_SUBS, TEST_SUBS=TEST_SUBS,
@@ -238,13 +292,14 @@ display(Markdown(f"### ✅ Done: {dia}\\n**[Open the Google Sheet]({links['sheet
 
 AFTER = """
 ### While it runs, and after
-- **status.txt** in the run folder gets a line at every save: items, diamonds, nuggets, how many posts Gemini has
-  judged and which route is currently finding the most. It also gives the link to the live Sheet.
-- **diamonds tab:** the best of the best, with Gemini's scores, stance (retrospective or current) and a one-line note.
-  "awaiting check" means the fast model rated it highly and the strongest model hasn't re-graded it yet.
-- **run_summary.md:** per-route yields, how well the learner predicts Gemini, and where the diamonds came from.
-- **Cut off part-way?** Open this link again and tap ▶ on each box. With RESUME on "resume latest" it carries on in the same
-  folder from the last save.
+- **status.txt** in the run folder gets a line at every save: items, diamonds, nuggets, how many posts have been
+  graded, what Claude has cost so far, how many posts are waiting in Claude batches, and which route is finding the
+  most. It also gives the link to the live Sheet. The reader page shows its latest line.
+- **grader_tuning.md:** how each prompt version agreed with your grades and with the older ones, and which was kept.
+- **diamonds tab:** the best of the best, with the grades, stance (retrospective or current) and a one-line note.
+- **run_summary.md:** per-route yields, how well the learner predicts the grades, and where the diamonds came from.
+- **Cut off part-way?** Open this link again and tap ▶ on each box. With RESUME on "resume latest" it carries on in the
+  same folder from the last save, and collects any Claude batches that finished in the meantime.
 """
 
 nb = {

@@ -1,4 +1,9 @@
-"""Multi-hour, quality-first run for Colab (v8). Saves to Drive every few minutes and resumes automatically.
+"""Multi-hour, quality-first run for Colab (v8 engine; v10 grader). Saves to Drive every few minutes and resumes.
+
+v10: grading moves from Colab's Gemini to Claude Haiku through the user's own Anthropic API key (Colab secret
+ANTHROPIC_API_KEY), tuned on Brendan's blind grades (gold_grades.json) and capped at MAX_SPEND_USD. Everything Gemini
+graded is re-graded so the corpus sits on one scale, and the best unjudged candidates go in bulk through the Message
+Batches API. Collection stops early once it runs dry (STOP_WHEN_DRY strong nuggets per 10,000 new posts).
 
 v8 replaces v7's fixed phases with a self-tuning engine (see lanes.py):
   - one loop that keeps choosing the most productive route to new accounts (ask-threads, writer histories,
@@ -36,13 +41,20 @@ LONG_DEFAULTS = {
     "FAMILY_SUBS": "SchizoFamilies, BipolarSOs, family_of_bipolar",
     "MAX_ITEMS_PER_USER": 500,
     "USE_AI_JUDGE": True,
+    "GRADER": "claude haiku",          # v10: "claude haiku" (your API key) · "colab gemini" (v9 behaviour) · "none"
+    "CLAUDE_MODEL": "claude-haiku-5-5",
+    "MAX_SPEND_USD": 5.0,              # hard cap on Claude spending across all sessions of this run
+    "TUNE_GRADER": "auto",             # auto: tune when your grades change · always · never
+    "BULK_GRADE_LIMIT": 25000,         # most posts sent in bulk per session (re-grades first, then best candidates)
+    "REGRADE_OLD": True,               # re-grade everything Gemini graded, so the whole corpus is on one scale
+    "STOP_WHEN_DRY": 30,               # stop collecting when strong nuggets per 10k new posts fall below this; 0 = off
     "USE_PRO_CONFIRM": False,
-    "JUDGE_WORKERS": 2,
+    "JUDGE_WORKERS": 3,
     "SAVE_RESUME_DB": True,
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v9.6"
+VERSION = "v10"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 
@@ -139,8 +151,17 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
     else:
         store.set_state("secret_key", pipeline.secret_key(cfg))
     api = api or pipeline.make_api(cfg)
-    judge = judge if judge is not None else (Judge(log=log, use_confirm=bool(st["USE_PRO_CONFIRM"]))
-                                             if st["USE_AI_JUDGE"] else None)
+    grader = backlog = None
+    if judge is None and st["USE_AI_JUDGE"]:
+        g = str(st.get("GRADER", "claude")).lower()
+        if g.startswith("claude"):
+            grader = make_claude_grader(st, store, drive, folder_id, wd, cfg, log, status)
+            if grader is not None:
+                from .claude_grader import Backlog, ClaudeJudge
+                judge = ClaudeJudge(grader, log=log)
+                backlog = Backlog(grader, store, log=log)
+        elif g.startswith("colab") or g.startswith("gemini"):
+            judge = Judge(log=log, use_confirm=bool(st["USE_PRO_CONFIRM"]))
     if judge is not None and not judge.available():
         log("diamond judge unavailable here; diamonds will be a heuristic shortlist")
         judge = None
@@ -246,6 +267,8 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
             eng = engine.get("e")
             if eng is not None:
                 eng.service_judge()
+            if grader is not None:
+                store.set_state("claude:spent_usd", f"{grader.spent:.5f}")
             pipeline.label(cfg, store)
             export(cfg, store)
             write_summary()
@@ -261,13 +284,33 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
                 if best:
                     from .lanes import LANES
                     extra += f" · best route now: {LANES[best[0]]}"
+            if grader is not None:
+                extra += f" · Claude US${grader.spent:.2f} of {grader.budget:.2f}"
+                if backlog is not None and backlog.pending:
+                    extra += f" · {sum(b['n'] for b in backlog.pending):,} posts in Claude batches"
             status.update(f"  save {ck['n']}: {store.count_items():,} items, {n_dia:,} diamonds, {n_nug:,} strong "
                           f"nuggets{extra}")
+            dry_check(eng, store.count_items(), n_nug)
             refresh_sheet(force=ck["sheet"] is None and ck["session_saves"] == 1)
         except Exception as e:  # noqa: BLE001
             log("checkpoint failed: " + _scrub(str(e)))
         finally:
             ck["busy"] = False
+
+    dry = {"hist": []}
+
+    def dry_check(eng, items: int, strong: int) -> None:
+        """Stop collecting once new posts stop yielding strong nuggets (judging carries on to the end)."""
+        thr = float(st.get("STOP_WHEN_DRY") or 0)
+        dry["hist"].append((items, strong))
+        h = dry["hist"]
+        if eng is None or thr <= 0 or getattr(eng, "stop_collect", False) or len(h) < 5:
+            return
+        d_items, d_strong = h[-1][0] - h[-5][0], h[-1][1] - h[-5][1]
+        if d_items >= 20000 and d_strong * 10000 / d_items < thr:
+            eng.stop_collect = True
+            status.update(f"  collection has run dry ({d_strong * 10000 / d_items:.0f} strong nuggets per 10,000 new "
+                          f"posts over the last {len(h[-5:]) - 1} saves, below {thr:g}): finishing the grading")
 
     prev = f" (it had reached {resume['last_save']})" if resume and resume.get("last_save") else ""
     if resume:
@@ -283,7 +326,8 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
     try:
         eng = Engine(cfg, store, api, harvester, judge, log=log, checkpoint=checkpoint,
                      max_items_per_user=int(st["MAX_ITEMS_PER_USER"]), workers=int(st["JUDGE_WORKERS"]),
-                     keyword_search=bool(st["KEYWORD_SEARCH"]), family_subs=family_subs)
+                     keyword_search=bool(st["KEYWORD_SEARCH"]), family_subs=family_subs,
+                     backlog=backlog, backlog_limit=int(st["BULK_GRADE_LIMIT"]), regrade_old=bool(st["REGRADE_OLD"]))
         engine["e"] = eng
         status.update("Collecting and judging (self-tuning: effort shifts to whichever route is finding the most)")
         eng.run(collect_until, judge_until)
@@ -292,6 +336,11 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
         log("ERROR: " + error + "\n" + _scrub(traceback.format_exc()))
         status.update(f"ERROR ({error}). Exporting what was collected.")
 
+    if grader is not None:
+        store.set_state("claude:spent_usd", f"{grader.spent:.5f}")
+        if backlog is not None and backlog.pending:
+            status.update(f"  {sum(b['n'] for b in backlog.pending):,} posts still in Claude batches: the next session "
+                          "collects them (batches keep their results for 29 days)")
     status.update("Final export: scoring, Google Sheet and files")
     pipeline.label(cfg, store)
     export(cfg, store)
@@ -305,7 +354,8 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
     n_near = _count(cfg.export_dir / "diamonds.csv", "tier", "near-diamond", prefix=True)
     n_dust = _count(cfg.export_dir / "gold_dust.csv", "label", "gold dust")
     by_source = store.con.execute("SELECT source, count(*) FROM items GROUP BY 1 ORDER BY 2 DESC").fetchall()
-    judge_line = (f"Judged by Gemini ({judge.describe()}) against a rubric: onset, insight, phenomenology, "
+    judge_line = (f"Judged by {'Claude' if grader is not None else 'Gemini'} ({judge.describe()}) against a rubric: "
+                  f"onset, insight, phenomenology, "
                   f"articulacy, plus stance (retrospective or current). 9-10 = diamond, 8 = near-diamond. "
                   f"{n_judged:,} posts judged in total." if judge is not None and n_judged else
                   f"{n_judged:,} posts judged in earlier sessions." if n_judged else
@@ -359,6 +409,74 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
     links.update(run_name=run_name, error=error, nuggets=n_nug, diamonds=n_dia, items=n_items, resumed=bool(resume),
                  judged=n_judged)
     return links
+
+
+def make_claude_grader(st: dict, store, drive, folder_id: str, wd: Path, cfg, log, status):
+    """The v10 grader: API key from Colab secrets, tuning files from the run folder, spend carried across sessions."""
+    import json
+    from . import claude_grader as cg
+    key = cg.api_key()
+    if not key:
+        status.update("  No ANTHROPIC_API_KEY in Colab's secrets, so nothing is being graded this session "
+                      "(collecting carries on; diamonds fall back to the heuristic shortlist). Add the key and resume.")
+        return None
+    try:
+        client = cg.make_client(key)
+    except Exception as e:  # noqa: BLE001
+        status.update(f"  couldn't start the Claude grader ({_scrub(str(e))[:120]}); is the anthropic package installed?")
+        return None
+
+    def fetch(name: str):
+        try:
+            f = [x for x in list_children(drive, folder_id, name) if x["name"] == name]
+            if not f:
+                return None
+            p = wd / name
+            download_file(drive, f[0]["id"], p)
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            log(f"  couldn't read {name} ({_scrub(str(e))[:80]})")
+            return None
+    gs, grades, conf = fetch("grading_set.json"), fetch("gold_grades.json"), fetch("grader_config.json")
+    gold = cg.load_gold(gs, grades) if gs and grades else []
+    model = str(st.get("CLAUDE_MODEL") or cg.MODEL)
+    budget = float(st.get("MAX_SPEND_USD") or 0)
+    spent = float(store.get_state("claude:spent_usd", "0") or 0)
+    mode = str(st.get("TUNE_GRADER", "auto")).lower()
+    stale = conf is None or conf.get("model") != model or int(conf.get("gold_n", 0)) < len(gold)
+    if (mode.startswith("always") or (mode.startswith("auto") and stale)) and budget - spent > 0.5:
+        secret = (store.get_state("secret_key") or "")
+        silver = cg.silver_sample(store, n=120, exclude_keys={g["k"] for g in gold}, secret=secret)
+        if gold or silver:
+            status.update(f"  tuning the Claude grader on {len(gold)} of your grades and {len(silver)} older grades "
+                          "(10-30 min)")
+            try:
+                conf = cg.tune(client, gold, silver, model=model, log=log, budget_usd=min(2.0, budget - spent))
+                spent += conf.get("tuning_usd", 0.0)
+                store.set_state("claude:spent_usd", f"{spent:.5f}")
+                cfg.export_dir.mkdir(parents=True, exist_ok=True)
+                (cfg.export_dir / "grader_config.json").write_text(json.dumps(conf, ensure_ascii=False, indent=1),
+                                                                    encoding="utf-8")
+                (cfg.export_dir / "grader_tuning.md").write_text(cg.report_md(conf), encoding="utf-8")
+                best = next((r for r in conf["report"] if r["variant"] == conf["variant"]), {})
+                status.update(f"  grader tuned: {conf['variant']} (agreement with you "
+                              f"{cg._f(best.get('rho_gold'))}, with the old grades {cg._f(best.get('rho_silver'))}); "
+                              f"US${conf.get('tuning_usd', 0):.2f}")
+            except Exception as e:  # noqa: BLE001
+                msg = _scrub(str(e))
+                status.update(f"  grader tuning failed ({msg[:160]}); using the default prompt")
+                if any(w in msg.lower() for w in ("credit balance", "authentication", "invalid x-api-key")):
+                    return None
+    grader = cg.grader_from_config(client, conf, budget_usd=budget, spent_usd=spent, log=log, model=model)
+    a, b = grader.calibration
+    try:            # a re-tune can move the calibration: re-apply it to this prompt's earlier grades (no API calls)
+        store.con.execute("UPDATE judgments SET score = round(least(10.0, greatest(1.0, ? + ? * raw_score)), 2) "
+                          "WHERE model = ? AND raw_score IS NOT NULL", [a, b, grader.label])
+    except Exception as e:  # noqa: BLE001
+        log(f"  couldn't re-apply the calibration ({_scrub(str(e))[:80]})")
+    status.update(f"  grading with {grader.label}: US${spent:.2f} of US${budget:.2f} spent so far"
+                  + (f", tuned on {conf.get('gold_n', 0)} of your grades" if conf else ", default prompt (not tuned)"))
+    return grader
 
 
 def _media(path: Path):

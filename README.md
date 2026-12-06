@@ -3,7 +3,7 @@
 Builds a corpus of first-person writing by people with psychosis or bipolar disorder, from the
 [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift) Reddit archive, and grades it:
 
-- **Diamonds:** accounts of a subtle onset, or deeply insightful looking back on an episode (graded 9–10 by Gemini)
+- **Diamonds:** accounts of a subtle onset, or deeply insightful looking back on an episode (graded 9–10 by Claude Haiku, tuned on the owner's blind grades; v9 used Gemini)
 - **Nuggets:** retrospective accounts written with hindsight; **short nuggets** are brief but dense
 - **Gold dust:** written from inside an active episode
 - **Family accounts:** relatives and partners describing someone else's episode (collateral history)
@@ -23,10 +23,10 @@ exports, CSVs and reader files so they can't be committed by accident.
 | Path | What it is |
 |---|---|
 | `notebooks/psychosis_corpus_colab.ipynb` | The Colab notebook. Self-contained: the `corpus` package is embedded in it |
-| `corpus/` | The package: sources (Arctic Shift), lanes and learner (what to fetch next), judge (Gemini rubric), exports |
+| `corpus/` | The package: sources (Arctic Shift), lanes and learner (what to fetch next), claude_grader (Haiku grading, tuning, batches), judge (rubric), exports |
 | `docs/` | GitHub Pages site: the launcher (`index.html`) and a copy of the reader (`reader/`) |
 | `tests/` | `python -m pytest tests -q` |
-| `docs/learner.md` | How the learner that predicts Gemini's score was chosen, with its test results |
+| `docs/learner.md` | How the learner that predicts the grade was chosen, with its test results |
 | `build_notebook.py` | Rebuilds the notebook after changing `corpus/` |
 
 ## Running a scrape session (Google Colab, nothing to install)
@@ -38,6 +38,21 @@ refreshes a Google Sheet hourly. Each save also writes `browser_manifest.json` a
 reader picks up.
 
 The link always opens the notebook on `main`, so pushing a rebuilt notebook updates every future session.
+
+## Grading (v10)
+
+Grading uses Claude Haiku 5.5 through the owner's own Anthropic API key, saved as the Colab secret
+`ANTHROPIC_API_KEY` (never in the notebook or the repository). Spending is capped by `MAX_SPEND_USD`.
+
+1. **Gold grades.** The reader's grading view shows a fixed set of posts (`grading_set.json` in the run folder) to
+   grade blind. Those grades go to `gold_grades.json` in the same folder.
+2. **Tuning.** At the start of a session, several prompt versions (rubric wording, worked examples taken from the
+   gold grades, evidence-first replies, averaging three samples) are scored against the gold grades not used as
+   examples, and against older grades. The best is kept, with a calibration line onto the owner's scale
+   (`grader_config.json`, `grader_tuning.md`).
+3. **Bulk.** Older grades and the most promising unjudged candidates go through the Message Batches API (half price).
+   Batch ids live in the run database, so the next session collects batches that finish after a session ends.
+4. **Live.** New candidates found during the session are graded as they turn up.
 
 ## The reader
 

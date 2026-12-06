@@ -369,12 +369,25 @@ class JudgePool:
 
 
 def store_judgment(store: Store, item: dict, r: dict, stage: str, screen_score: float | None = None) -> None:
+    """Insert or replace a post's grades. When a different model re-grades a post (v10: Claude re-grading Gemini's
+    grades), the earlier grade is kept in prev_score / prev_model."""
+    old = store.con.execute("SELECT score, model, prev_score, prev_model FROM judgments WHERE kind = ? AND id = ?",
+                            [item["kind"], item["id"]]).fetchall()
+    prev_s = prev_m = None
+    if old:
+        s0, m0, ps0, pm0 = old[0]
+        fam = lambda m: (m or "").split(" ")[0]
+        if fam(m0) != fam(r.get("model", "")):
+            prev_s, prev_m = s0, m0
+        else:
+            prev_s, prev_m = ps0, pm0
     store.con.execute(
         "INSERT OR REPLACE INTO judgments (kind, id, score, onset, insight, phenomenology, articulacy, note, model, "
-        "stance, stage, screen_score, topics) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "stance, stage, screen_score, topics, prev_score, prev_model, raw_score) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [item["kind"], item["id"], r["score"], r["onset"], r["insight"], r["phenomenology"], r["articulacy"],
          r["note"], r.get("model", ""), r.get("stance", ""), stage,
-         screen_score if screen_score is not None else r["score"], ",".join(r.get("topics") or [])])
+         screen_score if screen_score is not None else r["score"], ",".join(r.get("topics") or []),
+         prev_s, prev_m, r.get("raw_score")])
 
 
 def judge_candidates(store: Store, judge: Judge, candidates: list[dict], limit: int, deadline: float | None = None,

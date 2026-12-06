@@ -130,8 +130,10 @@ def dup_keys(text: str, author: str | None, kind: str) -> list[str]:
 class Engine:
     def __init__(self, cfg: Config, store: Store, api, harvester: Harvester, judge: Judge | None, *,
                  log=print, checkpoint=lambda force=False: None, max_items_per_user: int = 500,
-                 workers: int = 2, keyword_search: bool = True, seed: int = 8, family_subs: list | None = None):
+                 workers: int = 2, keyword_search: bool = True, seed: int = 8, family_subs: list | None = None,
+                 backlog=None, backlog_limit: int = 25000, regrade_old: bool = True):
         self.cfg, self.store, self.api, self.h, self.judge, self.log = cfg, store, api, harvester, judge, log
+        self.backlog, self.backlog_limit, self.regrade_old = backlog, backlog_limit, regrade_old   # v10 bulk grading
         self.checkpoint = checkpoint
         self.cap = max_items_per_user
         self.keyword_search = keyword_search
@@ -185,6 +187,11 @@ class Engine:
             mode = (f"{self.pool.workers} background workers" if self.pool and self.pool.threaded
                     else "between downloads")
             self.log(f"  judge: {self.judge.describe()}, {mode}")
+        if self.backlog is not None:
+            try:
+                self.backlog.kickoff(self, regrade_old=self.regrade_old, limit=self.backlog_limit)
+            except Exception as e:  # noqa: BLE001 — bulk grading is a bonus; collecting carries on regardless
+                self.log(f"  couldn't start bulk grading ({str(e)[:160]})")
 
     # ================================================================ scoring & queues
     def ingest(self, scored: list[dict]) -> float:
@@ -353,6 +360,11 @@ class Engine:
         """Top up the background judge, store finished results; in synchronous mode judge a little now."""
         if self.judge is None:
             return
+        if self.backlog is not None:
+            try:
+                self.backlog.poll_into(self)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"  bulk grading check failed ({str(e)[:120]})")
         if self.pool is not None:
             for c, stage, r in self.pool.poll():
                 self._record(c, stage, r)
@@ -621,7 +633,7 @@ class Engine:
     def run(self, collect_until: float, judge_until: float) -> None:
         self.start()
         self.h.tick = self.tick
-        while time.monotonic() < collect_until:
+        while time.monotonic() < collect_until and not getattr(self, "stop_collect", False):
             lane = self.choose()
             if lane is None:
                 self.log("[engine] nothing left to collect")
@@ -650,19 +662,24 @@ class Engine:
                 self.log("[engine] " + self.lane_line())
         # wrap-up: judging only
         self.log(f"[engine] collection finished; judging until the end ({len(self.cands):,} candidates left)")
-        while time.monotonic() < judge_until and self.judge is not None and self.judge.available() \
-                and (self.cands or self.confirm_q):
+        while time.monotonic() < judge_until and self.judge is not None and \
+                ((self.judge.available() and (self.cands or self.confirm_q)) or self._batches_pending()):
             before = self.judged_session
             self.service_judge(sync_budget=1)
             if self.judged_session == before:
                 if self.pool is None or not self.pool.threaded or self.pool.inflight == 0:
                     if not self.confirm_q and self._peek_none():
-                        break
+                        if not self._batches_pending():
+                            break
+                        time.sleep(20)          # waiting on a Claude batch: check back shortly
                 time.sleep(0.05)
             self.tick()
         if self.pool is not None and self.pool.threaded:
             for c, stage, r in self.pool.wait(60):
                 self._record(c, stage, r)
+
+    def _batches_pending(self) -> bool:
+        return self.backlog is not None and bool(self.backlog.pending)
 
     def _peek_none(self) -> bool:
         return self.cand_pq.peek_prio() is None or (self.model.trained and self.cand_pq.peek_prio() < JUDGE_FLOOR)
