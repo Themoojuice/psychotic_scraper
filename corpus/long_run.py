@@ -54,7 +54,7 @@ LONG_DEFAULTS = {
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v10.2"
+VERSION = "v10.3"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 
@@ -306,11 +306,16 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
         h = dry["hist"]
         if eng is None or thr <= 0 or getattr(eng, "stop_collect", False) or len(h) < 5:
             return
-        d_items, d_strong = h[-1][0] - h[-5][0], h[-1][1] - h[-5][1]
+        # look back at least 4 saves, and further when collecting is slow, until 20,000 new posts are covered
+        # (v10.1 looked back exactly 4 saves, so at ~4,000 posts a save the rule could never fire)
+        j = len(h) - 5
+        while j > 0 and h[-1][0] - h[j][0] < 20000:
+            j -= 1
+        d_items, d_strong = h[-1][0] - h[j][0], h[-1][1] - h[j][1]
         if d_items >= 20000 and d_strong * 10000 / d_items < thr:
             eng.stop_collect = True
             status.update(f"  collection has run dry ({d_strong * 10000 / d_items:.0f} strong nuggets per 10,000 new "
-                          f"posts over the last {len(h[-5:]) - 1} saves, below {thr:g}): finishing the grading")
+                          f"posts over the last {len(h) - 1 - j} saves, below {thr:g}): finishing the grading")
 
     prev = f" (it had reached {resume['last_save']})" if resume and resume.get("last_save") else ""
     if resume:

@@ -45,6 +45,10 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**Fixed in v10.3**
+- The stop-when-dry rule now looks back far enough to cover 20,000 new posts. Before, when collecting slowed to a
+  few thousand posts a save, it could never fire.
+
 **Fixed in v10.2**
 - The calibration that lines Haiku's scores up with yours squashed them when agreement was weak (on your first 25
   grades a perfect 10 came out as 8.9, so no new diamonds were possible). It now only stretches or shifts the scale
