@@ -45,6 +45,12 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**Fixed in v10.1**
+- v10.0 left Haiku's built-in "thinking" on with a short reply limit, so most replies were cut off before the grades
+  (about 3 in 4 failed). Thinking is now off unless a prompt version asks for it, cut-off replies are retried once,
+  and a prompt whose replies can't be read at least 80% of the time is never chosen. A test grading runs before
+  anything goes in bulk. Whether brief thinking grades better is now one of the things tuning tests.
+
 **What's new in v10**
 - **Claude does the grading, through your own API key.** Haiku 5.5 costs about US$0.05 per million words-worth of
   tokens in bulk, so the whole backlog costs a few dollars, paid from the monthly API credits that come with Claude Max.

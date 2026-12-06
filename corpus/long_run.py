@@ -54,7 +54,7 @@ LONG_DEFAULTS = {
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v10"
+VERSION = "v10.1"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 
@@ -464,10 +464,21 @@ def make_claude_grader(st: dict, store, drive, folder_id: str, wd: Path, cfg, lo
                               f"US${conf.get('tuning_usd', 0):.2f}")
             except Exception as e:  # noqa: BLE001
                 msg = _scrub(str(e))
-                status.update(f"  grader tuning failed ({msg[:160]}); using the default prompt")
-                if any(w in msg.lower() for w in ("credit balance", "authentication", "invalid x-api-key")):
+                if "couldn't be read" in msg or any(w in msg.lower() for w in ("credit balance", "authentication",
+                                                                                "invalid x-api-key")):
+                    status.update(f"  Claude grader stopped for this session: {msg[:300]}")
                     return None
+                status.update(f"  grader tuning failed ({msg[:160]}); using the default prompt")
     grader = cg.grader_from_config(client, conf, budget_usd=budget, spent_usd=spent, log=log, model=model)
+    probe = (gold[0]["text"] if gold else None) or (cg.silver_sample(store, n=6)[:1] or [{}])[0].get("text")
+    if probe:           # one real grading before anything runs in bulk: a readable reply or no grading at all
+        try:
+            ok = grader.rate(probe) is not None
+        except Exception as e:  # noqa: BLE001
+            ok, grader.last_bad = False, _scrub(str(e))[:240]
+        if not ok:
+            status.update(f"  Claude grader test failed, so no grading this session ({grader.last_bad[:240]})")
+            return None
     a, b = grader.calibration
     try:            # a re-tune can move the calibration: re-apply it to this prompt's earlier grades (no API calls)
         store.con.execute("UPDATE judgments SET score = round(least(10.0, greatest(1.0, ? + ? * raw_score)), 2) "

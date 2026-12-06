@@ -90,14 +90,18 @@ FMT_REASON = ('Reply with JSON only, no other text. Fill "evidence" first (under
 
 # prompt variants tried by tune(); cheapest first, so ties go to the cheaper one
 VARIANTS = {
-    "v9": {"rubric": "v9", "anchors": 0, "reason": False, "samples": 1},
-    "v10": {"rubric": "v10", "anchors": 0, "reason": False, "samples": 1},
-    "v10_reason": {"rubric": "v10", "anchors": 0, "reason": True, "samples": 1},
-    "v10_ex4": {"rubric": "v10", "anchors": 4, "reason": False, "samples": 1},
-    "v10_ex8": {"rubric": "v10", "anchors": 8, "reason": False, "samples": 1},
-    "v10_reason_ex8": {"rubric": "v10", "anchors": 8, "reason": True, "samples": 1},
-    "v10_reason_ex8_x3": {"rubric": "v10", "anchors": 8, "reason": True, "samples": 3},
+    # think: None = thinking switched off (fast, cheap); "low" = Haiku thinks briefly before answering
+    "v9": {"rubric": "v9", "anchors": 0, "reason": False, "samples": 1, "think": None},
+    "v10": {"rubric": "v10", "anchors": 0, "reason": False, "samples": 1, "think": None},
+    "v10_reason": {"rubric": "v10", "anchors": 0, "reason": True, "samples": 1, "think": None},
+    "v10_think": {"rubric": "v10", "anchors": 0, "reason": False, "samples": 1, "think": "low"},
+    "v10_ex4": {"rubric": "v10", "anchors": 4, "reason": False, "samples": 1, "think": None},
+    "v10_ex8": {"rubric": "v10", "anchors": 8, "reason": False, "samples": 1, "think": None},
+    "v10_reason_ex8": {"rubric": "v10", "anchors": 8, "reason": True, "samples": 1, "think": None},
+    "v10_think_ex8": {"rubric": "v10", "anchors": 8, "reason": False, "samples": 1, "think": "low"},
+    "v10_reason_ex8_x3": {"rubric": "v10", "anchors": 8, "reason": True, "samples": 3, "think": None},
 }
+MIN_SUCCESS = 0.8          # a prompt whose replies can't be read this often is out, however well the rest agree
 DEFAULT_VARIANT = "v10_reason"
 
 
@@ -162,7 +166,8 @@ def _usage(u) -> dict:
 class Grader:
     def __init__(self, client, model: str = MODEL, variant: str = DEFAULT_VARIANT, anchors: list | None = None,
                  calibration: tuple | list | None = None, budget_usd: float = 5.0, spent_usd: float = 0.0,
-                 temperature_ok: bool = True, log=print, on_spend=None):
+                 temperature_ok: bool = True, thinking_ok: bool = True, effort_ok: bool = True, log=print,
+                 on_spend=None):
         self.client, self.model, self.log = client, model, log
         self.variant = variant if variant in VARIANTS else DEFAULT_VARIANT
         self.v = VARIANTS[self.variant]
@@ -171,9 +176,10 @@ class Grader:
             self.log(f"  grader: {self.variant} wants {self.v['anchors']} worked examples, has {len(self.anchors)}")
         self.calibration = tuple(calibration) if calibration else (0.0, 1.0)
         self.budget, self.spent, self.committed = float(budget_usd), float(spent_usd), 0.0
-        self.temperature_ok = temperature_ok
+        self.temperature_ok, self.thinking_ok, self.effort_ok = temperature_ok, thinking_ok, effort_ok
         self.on_spend = on_spend
-        self.calls = self.failures = 0
+        self.calls = self.failures = self.truncated = 0
+        self.last_bad = ""                  # the last unreadable reply, for the run log
         self._lock = threading.Lock()
         self._system = self._build_system()
 
@@ -203,12 +209,25 @@ class Grader:
         parts.append("The account to grade is in the next message. " + (FMT_REASON if self.v["reason"] else FMT_DIRECT))
         return "\n\n".join(parts)
 
-    def params(self, text: str, sample: int = 0) -> dict:
-        p = {"model": self.model, "max_tokens": 700 if self.v["reason"] else 350,
+    def params(self, text: str, sample: int = 0, max_tokens: int | None = None) -> dict:
+        """The request body. Haiku 5.5 thinks before answering unless told not to, and thinking counts against
+        max_tokens: v10.0 left it on with a 350-token cap, so most replies were cut off before the JSON."""
+        think = self.v.get("think")
+        p = {"model": self.model,
              "system": [{"type": "text", "text": self._system, "cache_control": {"type": "ephemeral"}}],
              "messages": [{"role": "user", "content": "ACCOUNT:\n" + (text or "")[:MAX_CHARS]}]}
-        if self.temperature_ok:
-            p["temperature"] = 0.0 if self.v["samples"] == 1 else 0.7
+        if think or not self.thinking_ok:
+            # thinking wanted, or this model won't switch it off: give it room and keep it brief
+            if think and self.thinking_ok:
+                p["thinking"] = {"type": "adaptive"}
+            if self.effort_ok:
+                p["output_config"] = {"effort": think or "low"}
+            p["max_tokens"] = max_tokens or 6000
+        else:
+            p["thinking"] = {"type": "disabled"}
+            p["max_tokens"] = max_tokens or (1000 if self.v["reason"] else 500)
+            if self.temperature_ok:
+                p["temperature"] = 0.0 if self.v["samples"] == 1 else 0.7
         return p
 
     # ---------------------------------------------------------------- money
@@ -223,7 +242,7 @@ class Grader:
         """Rough cost of grading one post (no cache discount assumed)."""
         pr = PRICES.get(self.model, PRICES[MODEL])
         tin = (len(self._system) + min(len(text or ""), MAX_CHARS)) / 3.6 + 30
-        tout = 260 if self.v["reason"] else 130
+        tout = (260 if self.v["reason"] else 130) + (500 if (self.v.get("think") or not self.thinking_ok) else 0)
         return self.v["samples"] * (tin * pr["in"] + tout * pr["out"]) / 1e6 * (0.5 if batch else 1.0)
 
     def charge(self, usd: float) -> None:
@@ -242,15 +261,44 @@ class Grader:
         return self.left() > 0.002
 
     # ---------------------------------------------------------------- grading
-    def _create(self, params: dict):
-        try:
-            return self.client.messages.create(**params)
-        except Exception as e:  # noqa: BLE001
-            if "temperature" in str(e).lower() and "temperature" in params:
-                self.temperature_ok = False          # this model takes no sampling settings: drop it for good
-                params = {k: v for k, v in params.items() if k != "temperature"}
-                return self.client.messages.create(**params)
-            raise
+    def _send(self, p: dict):
+        """messages.create, with the newer request fields sent as extra_body so older SDKs pass them through."""
+        core = {k: v for k, v in p.items() if k in ("model", "max_tokens", "system", "messages", "temperature")}
+        extra = {k: v for k, v in p.items() if k not in core}
+        return self.client.messages.create(**core, **({"extra_body": extra} if extra else {}))
+
+    def _call(self, text: str, sample: int = 0, max_tokens: int | None = None):
+        """One request; if the model refuses a setting (temperature, switching thinking off, effort), drop that
+        setting for good and try again."""
+        for _ in range(4):
+            try:
+                return self._send(self.params(text, sample, max_tokens))
+            except Exception as e:  # noqa: BLE001
+                m = str(e).lower()
+                if "temperature" in m and self.temperature_ok:
+                    self.temperature_ok = False
+                elif "thinking" in m and self.thinking_ok:
+                    self.thinking_ok = False
+                elif ("output_config" in m or "effort" in m) and self.effort_ok:
+                    self.effort_ok = False
+                else:
+                    raise
+                self.log(f"  grader: {self.model} refused a setting ({str(e)[:120]}); retrying without it")
+        return self._send(self.params(text, sample, max_tokens))
+
+    def _one(self, text: str, sample: int = 0) -> dict | None:
+        msg = self._call(text, sample)
+        self.charge(self.cost(getattr(msg, "usage", None) or {}))
+        d = parse_judgment(_text_of(msg))
+        if d is None and getattr(msg, "stop_reason", "") == "max_tokens":
+            with self._lock:
+                self.truncated += 1
+            msg = self._call(text, sample, max_tokens=8000)          # cut off: once more with plenty of room
+            self.charge(self.cost(getattr(msg, "usage", None) or {}))
+            d = parse_judgment(_text_of(msg))
+        if d is None:
+            self.last_bad = f"stop_reason={getattr(msg, 'stop_reason', '?')}: {_text_of(msg)[:240]!r}"
+        return d
 
     def combine(self, outs: list) -> dict | None:
         outs = [o for o in outs if o]
@@ -272,9 +320,7 @@ class Grader:
         for j in range(self.v["samples"]):
             with self._lock:
                 self.calls += 1
-            msg = self._create(self.params(text, j))
-            self.charge(self.cost(getattr(msg, "usage", None) or {}))
-            outs.append(parse_judgment(_text_of(msg)))
+            outs.append(self._one(text, j))
         d = self.combine(outs)
         if d is None:
             with self._lock:
@@ -291,7 +337,8 @@ class Grader:
 
     def config(self) -> dict:
         return {"model": self.model, "variant": self.variant, "anchors": self.anchors,
-                "calibration": list(self.calibration), "temperature_ok": self.temperature_ok}
+                "calibration": list(self.calibration), "temperature_ok": self.temperature_ok,
+                "thinking_ok": self.thinking_ok, "effort_ok": self.effort_ok}
 
 
 class ClaudeJudge(Judge):
@@ -419,6 +466,7 @@ def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | 
     log(f"  tuning {len(names)} prompt variants on {len(held)} of your grades (+{len(anchors)} used as worked "
         f"examples) and {len(silver)} older grades")
     spent = [0.0]
+    bad: list = []
     lock = threading.Lock()
 
     def run(name: str) -> dict:
@@ -439,23 +487,33 @@ def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | 
         sx = [(p["score"], r["raw_score"]) for (t, p), r in res if t == "s" and r]
         rg = spearman([a for a, _ in gx], [b for _, b in gx]) if len(gx) >= 5 else None
         rs = spearman([a for a, _ in sx], [b for _, b in sx]) if len(sx) >= 5 else None
-        n_items = max(1, len(gx) + len(sx))
+        ok = (len(gx) + len(sx)) / max(1, len(posts))
         out = {"variant": name, "rho_gold": rg, "rho_silver": rs, "n_gold": len(gx), "n_silver": len(sx),
-               "failed": len(posts) - len(gx) - len(sx), "usd_per_1000": round(gr.spent / n_items * 1000, 3),
-               "temperature_ok": gr.temperature_ok, "_gx": gx}
-        log(f"    {name}: agreement with you {_f(rg)}, with the old grades {_f(rs)}, "
-            f"US${out['usd_per_1000']:.2f} per 1,000 posts")
+               "failed": len(posts) - len(gx) - len(sx), "usd_per_1000": round(gr.spent / max(1, len(posts)) * 1000, 3),
+               "readable": round(ok, 3), "temperature_ok": gr.temperature_ok, "thinking_ok": gr.thinking_ok,
+               "effort_ok": gr.effort_ok, "_gx": gx}
+        log(f"    {name}: agreement with you {_f(rg)}, with the old grades {_f(rs)}, {ok:.0%} of replies readable, "
+            f"US${out['usd_per_1000']:.2f} per 1,000 posts" + (f"; last unreadable reply {gr.last_bad}"
+                                                              if ok < 1 and gr.last_bad else ""))
+        if ok < MIN_SUCCESS:
+            bad.append(f"{name}: {gr.last_bad}")
         return out
 
     report = [run(n) for n in names]
     use_gold = len(held) >= 10
+    usable = [r for r in report if r["readable"] >= MIN_SUCCESS]
+    if not usable:
+        for r in report:
+            r.pop("_gx", None)
+        raise RuntimeError("the grader's replies couldn't be read (" + "; ".join(bad[:2])[:300] + ")")
 
     def obj(r):
         if use_gold and r["rho_gold"] is not None:
-            return r["rho_gold"] + 0.5 * (r["rho_silver"] or 0.0)
+            # his grades lead; the old Gemini grades only steady it (they agreed with his at about 0.3 on gs1)
+            return r["rho_gold"] + 0.25 * (r["rho_silver"] or 0.0)
         return r["rho_silver"] if r["rho_silver"] is not None else -9.0
-    best = max(report, key=obj)
-    for r in report:            # within 0.02 of the best, the cheapest wins (VARIANTS is ordered cheapest first)
+    best = max(usable, key=obj)
+    for r in usable:            # within 0.02 of the best, the cheapest wins
         if obj(r) >= obj(best) - 0.02 and r["usd_per_1000"] < best["usd_per_1000"]:
             best = r
     gx = best.pop("_gx")
@@ -466,7 +524,8 @@ def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | 
            "variant": best["variant"], "anchors": [{k: a.get(k) for k in ("k", "text", "score", "onset", "insight",
                                                                            "phenomenology", "articulacy", "stance",
                                                                            "note")} for a in anchors],
-           "calibration": list(cal), "temperature_ok": best["temperature_ok"], "gold_n": len(gold),
+           "calibration": list(cal), "temperature_ok": best["temperature_ok"], "thinking_ok": best["thinking_ok"],
+           "effort_ok": best["effort_ok"], "gold_n": len(gold),
            "chosen_by": "your grades" if use_gold else "the old grades (you hadn't graded enough yet)",
            "tuning_usd": round(spent[0], 4), "report": report}
     log(f"  chose {best['variant']} ({cfg['chosen_by']}); calibration {cal[0]:+.2f} + {cal[1]:.2f} x raw; "
@@ -483,15 +542,18 @@ def grader_from_config(client, cfg: dict | None, budget_usd: float, spent_usd: f
     cfg = cfg or {}
     return Grader(client, model=model or cfg.get("model") or MODEL, variant=cfg.get("variant") or DEFAULT_VARIANT,
                   anchors=cfg.get("anchors"), calibration=cfg.get("calibration"), budget_usd=budget_usd,
-                  spent_usd=spent_usd, temperature_ok=cfg.get("temperature_ok", True), log=log, on_spend=on_spend)
+                  spent_usd=spent_usd, temperature_ok=cfg.get("temperature_ok", True),
+                  thinking_ok=cfg.get("thinking_ok", True), effort_ok=cfg.get("effort_ok", True), log=log,
+                  on_spend=on_spend)
 
 
 def report_md(cfg: dict) -> str:
-    rows = ["| variant | agreement with you | with old grades | failed | US$ per 1,000 posts |", "|---|---|---|---|---|"]
+    rows = ["| variant | agreement with you | with old grades | replies readable | US$ per 1,000 posts |",
+            "|---|---|---|---|---|"]
     for r in cfg.get("report", []):
         mark = " **(chosen)**" if r["variant"] == cfg.get("variant") else ""
         rows.append(f"| {r['variant']}{mark} | {_f(r['rho_gold'])} (n={r['n_gold']}) | {_f(r['rho_silver'])} "
-                    f"(n={r['n_silver']}) | {r['failed']} | {r['usd_per_1000']:.2f} |")
+                    f"(n={r['n_silver']}) | {r.get('readable', 0):.0%} | {r['usd_per_1000']:.2f} |")
     a, b = cfg.get("calibration") or (0, 1)
     return "\n".join([
         "# Grader tuning", "",

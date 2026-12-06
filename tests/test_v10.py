@@ -23,23 +23,33 @@ def reply(score, o=2, stance="retrospective"):
 class FakeAnthropic:
     """messages.create and messages.batches, scoring with score_fn(account_text, params)."""
 
-    def __init__(self, score_fn, reject_temperature=False, fail_with=None):
+    def __init__(self, score_fn, reject_temperature=False, fail_with=None, reject_thinking_off=False):
         self.score_fn, self.reject_temperature, self.fail_with = score_fn, reject_temperature, fail_with
+        self.reject_thinking_off = reject_thinking_off
         self.calls, self.batch_reqs, self.polls = [], {}, {}
         self.messages = NS(create=self._create, batches=NS(create=self._bcreate, retrieve=self._retrieve,
                                                            results=self._results))
 
     def _msg(self, params):
         acct = params["messages"][0]["content"].split("ACCOUNT:\n", 1)[1]
-        return NS(content=[NS(type="text", text=reply(self.score_fn(acct, params)))],
-                  usage=NS(input_tokens=1800, output_tokens=150, cache_creation_input_tokens=0,
+        thinks = (params.get("thinking") or {}).get("type") != "disabled"
+        if thinks and params["max_tokens"] < 2000:      # like Haiku 5.5: it thinks first, and thinking counts
+            return NS(content=[NS(type="thinking", thinking="hmm " * 300)], stop_reason="max_tokens",
+                      usage=NS(input_tokens=1800, output_tokens=params["max_tokens"], cache_creation_input_tokens=0,
+                               cache_read_input_tokens=0))
+        return NS(content=[NS(type="thinking", thinking="...")] * thinks + [NS(type="text", text=reply(self.score_fn(acct, params)))],
+                  stop_reason="end_turn",
+                  usage=NS(input_tokens=1800, output_tokens=150 + 400 * thinks, cache_creation_input_tokens=0,
                            cache_read_input_tokens=0))
 
     def _create(self, **params):
+        params = {**params, **params.pop("extra_body", {})}
         if self.fail_with:
             raise RuntimeError(self.fail_with)
         if self.reject_temperature and "temperature" in params:
             raise RuntimeError("temperature: not supported for this model")
+        if self.reject_thinking_off and (params.get("thinking") or {}).get("type") == "disabled":
+            raise RuntimeError("thinking.type: 'disabled' is not supported for this model")
         self.calls.append(params)
         return self._msg(params)
 
@@ -260,3 +270,38 @@ def test_v10_resume_regrades_gemini_and_tunes_on_gold(tmp_path, monkeypatch):
     assert "grader_config.json" in names and "grader_tuning.md" in names
     conf = json.loads(Path(names["grader_config.json"]["snap"]).read_text())
     assert conf["gold_n"] == len(cases) and conf["chosen_by"] == "your grades"
+
+
+def test_thinking_is_switched_off_and_cut_off_replies_recover():
+    """v10.0's bug: Haiku 5.5 thinks first and the thinking ate a 350-token cap, so replies were cut off."""
+    fake = FakeAnthropic(lambda t, p: 7)
+    g = cg.Grader(fake, variant="v10", budget_usd=1, log=lambda m: None)
+    assert g.rate("an account")["score"] == 7
+    assert fake.calls[-1]["thinking"] == {"type": "disabled"} and fake.calls[-1]["max_tokens"] == 500
+    # a model that won't switch thinking off: it gets room to think, briefly
+    fake2 = FakeAnthropic(lambda t, p: 6, reject_thinking_off=True)
+    g2 = cg.Grader(fake2, variant="v10", budget_usd=1, log=lambda m: None)
+    assert g2.rate("an account")["score"] == 6 and not g2.thinking_ok
+    assert "thinking" not in fake2.calls[-1] and fake2.calls[-1]["max_tokens"] >= 4000
+    assert fake2.calls[-1]["output_config"] == {"effort": "low"}
+    # thinking variant: adaptive, low effort, no temperature
+    g3 = cg.Grader(fake, variant="v10_think", budget_usd=1, log=lambda m: None)
+    assert g3.rate("x")["score"] == 7
+    assert fake.calls[-1]["thinking"] == {"type": "adaptive"} and "temperature" not in fake.calls[-1]
+    # a reply cut off anyway is retried once with plenty of room
+    g4 = cg.Grader(fake, variant="v10", budget_usd=1, log=lambda m: None)
+    g4.params = lambda text, sample=0, max_tokens=None: {**cg.Grader.params(g4, text, sample, max_tokens),
+                                                          "thinking": {"type": "adaptive"}}
+    assert g4.rate("y")["score"] == 7 and g4.truncated == 1 and fake.calls[-1]["max_tokens"] == 8000
+
+
+def test_tune_refuses_unreadable_replies():
+    gold, silver = _gold_world()
+
+    class Garbled(FakeAnthropic):
+        def _msg(self, params):
+            m = super()._msg(params)
+            return NS(content=[NS(type="text", text="I think this is a 7")], stop_reason="end_turn", usage=m.usage)
+    import pytest
+    with pytest.raises(RuntimeError, match="couldn't be read"):
+        cg.tune(Garbled(lambda t, p: 5), gold, silver[:12], variants=["v9", "v10"], workers=2, log=lambda m: None)
