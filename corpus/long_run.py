@@ -11,6 +11,11 @@ v8 replaces v7's fixed phases with a self-tuning engine (see lanes.py):
   - Gemini judging runs continuously alongside the downloads, guided by a learner trained on its own scores
   - the last few minutes are judging only, then the final export and Google Sheet
 RESUME "auto" (the default) continues the most recent run if it never reached DONE — including v7 runs.
+
+v12: free grading. GRADER "free (learned)" calls no language model at all: the learner trains on the grades already
+in the database (Claude's, from earlier sessions) and predicts a grade and severity for every ungraded strong nugget;
+these join diamonds.csv as "predicted ..." rows, clearly marked. GRADE_TOP_SHARE (0-1) is the hybrid: Claude grades
+only the learner's top share of candidates (0.2 caught about 95% of Haiku's diamonds in cross-validation).
 """
 from __future__ import annotations
 
@@ -41,7 +46,8 @@ LONG_DEFAULTS = {
     "FAMILY_SUBS": "SchizoFamilies, BipolarSOs, family_of_bipolar",
     "MAX_ITEMS_PER_USER": 500,
     "USE_AI_JUDGE": True,
-    "GRADER": "claude haiku",          # v10: "claude haiku" (your API key) · "colab gemini" (v9 behaviour) · "none"
+    "GRADER": "claude haiku",          # "claude haiku" (your API key) · "free (learned)" (v12, no LLM) · "colab gemini" · "none"
+    "GRADE_TOP_SHARE": 1.0,            # v12 hybrid: Claude grades only the learner's top share of candidates (1 = all)
     "CLAUDE_MODEL": "claude-haiku-5-5",
     "MAX_SPEND_USD": 5.0,              # hard cap on Claude spending across all sessions of this run
     "TUNE_GRADER": "auto",             # auto: tune when your grades change · always · never
@@ -54,7 +60,7 @@ LONG_DEFAULTS = {
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v11"
+VERSION = "v12"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 
@@ -152,9 +158,19 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
         store.set_state("secret_key", pipeline.secret_key(cfg))
     api = api or pipeline.make_api(cfg)
     grader = backlog = None
+    free_mode = False
     if judge is None and st["USE_AI_JUDGE"]:
         g = str(st.get("GRADER", "claude")).lower()
-        if g.startswith("claude"):
+        if g.startswith("free"):
+            free_mode = True
+            n_prev = store.con.execute("SELECT count(*) FROM judgments").fetchall()[0][0]
+            if n_prev >= 300:
+                status.update(f"Free grading: no language model this session. The learner trains on the {n_prev:,} "
+                              "grades already made and predicts grades for everything else (marked 'predicted').")
+            else:
+                status.update(f"Free grading needs earlier grades to learn from (300+; this run has {n_prev:,}). "
+                              "Diamonds will be a rough prediction until a session with the Claude grader adds more.")
+        elif g.startswith("claude"):
             grader = make_claude_grader(st, store, drive, folder_id, wd, cfg, log, status)
             if grader is not None:
                 from .claude_grader import Backlog, ClaudeJudge
@@ -209,6 +225,16 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
         except Exception as e:  # noqa: BLE001
             log("summary failed: " + _scrub(str(e)))
 
+    def export_predict():
+        """v12: the learner's predicted grade and severity for ungraded strong nuggets (None until it is trained)."""
+        eng = engine.get("e")
+        if eng is None or not eng.model.trained:
+            return None
+
+        def predict(ds):
+            return eng.model.predict_grade(ds), eng.model.predict_severity(ds)
+        return predict
+
     def write_browser() -> None:
         """Data for the corpus reader page: compact JSON shards beside the CSVs (uploaded with them)."""
         eng = engine.get("e")
@@ -222,7 +248,7 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
                     d = score_text(t)
                     d["text"] = t
                     ds.append(d)
-                return eng.model.predict(ds)
+                return eng.model.predict_grade(ds)
         try:
             export_browser(cfg.export_dir, run_name, predict=predict, note=f"save at {time.strftime('%H:%M')}")
         except Exception as e:  # noqa: BLE001
@@ -270,7 +296,7 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
             if grader is not None:
                 store.set_state("claude:spent_usd", f"{grader.spent:.5f}")
             pipeline.label(cfg, store)
-            export(cfg, store)
+            export(cfg, store, predict=export_predict())
             write_summary()
             write_browser()
             sync_folder(drive, cfg.export_dir, folder_id, ck["ids"], extra=[log_path], log=log)
@@ -332,7 +358,8 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
         eng = Engine(cfg, store, api, harvester, judge, log=log, checkpoint=checkpoint,
                      max_items_per_user=int(st["MAX_ITEMS_PER_USER"]), workers=int(st["JUDGE_WORKERS"]),
                      keyword_search=bool(st["KEYWORD_SEARCH"]), family_subs=family_subs,
-                     backlog=backlog, backlog_limit=int(st["BULK_GRADE_LIMIT"]), regrade_old=bool(st["REGRADE_OLD"]))
+                     backlog=backlog, backlog_limit=int(st["BULK_GRADE_LIMIT"]), regrade_old=bool(st["REGRADE_OLD"]),
+                     grade_share=float(st.get("GRADE_TOP_SHARE", 1.0) or 1.0) if judge is not None else 1.0)
         engine["e"] = eng
         status.update("Collecting and judging (self-tuning: effort shifts to whichever route is finding the most)")
         eng.run(collect_until, judge_until)
@@ -348,7 +375,7 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
                           "collects them (batches keep their results for 29 days)")
     status.update("Final export: scoring, Google Sheet and files")
     pipeline.label(cfg, store)
-    export(cfg, store)
+    export(cfg, store, predict=export_predict())
     write_summary()
     write_browser()
     save_db()
@@ -359,13 +386,23 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
     n_near = _count(cfg.export_dir / "diamonds.csv", "tier", "near-diamond", prefix=True)
     n_dust = _count(cfg.export_dir / "gold_dust.csv", "label", "gold dust")
     by_source = store.con.execute("SELECT source, count(*) FROM items GROUP BY 1 ORDER BY 2 DESC").fetchall()
-    judge_line = (f"Judged by {'Claude' if grader is not None else 'Gemini'} ({judge.describe()}) against a rubric: "
+    pred_line = (" Rows marked 'predicted ... (not graded)' were never graded: their predicted_grade comes from a "
+                 "free learner (no language model) trained on the real grades, on the same scale. In testing it agreed "
+                 "with Claude at about 0.77 (rank correlation); about 4 in 10 of its predicted diamonds were real "
+                 "diamonds and 3 in 4 at least near-diamonds. Treat them as a reading list, not as grades."
+                 if engine.get("e") is not None and engine["e"].model.trained else "")
+    if free_mode:
+        judge_line = (f"Free grading this session (no language model). {n_judged:,} posts carry real grades from "
+                      "earlier sessions." + pred_line)
+    else:
+        judge_line = ""
+    judge_line = judge_line or (f"Judged by {'Claude' if grader is not None else 'Gemini'} ({judge.describe()}) against a rubric: "
                   f"onset, insight, phenomenology, "
                   f"articulacy, plus stance (retrospective or current). 9-10 = diamond, 8 = near-diamond. "
                   f"{n_judged:,} posts judged in total." if judge is not None and n_judged else
                   f"{n_judged:,} posts judged in earlier sessions." if n_judged else
                   "No language-model judge was available, so diamonds are the strictest heuristic shortlist "
-                  "(onset + insight + hindsight cues, 300+ words).")
+                  "(onset + insight + hindsight cues, 300+ words).") + ("" if free_mode else pred_line)
     readme = [
         f"Psychosis / bipolar first-person corpus — quality-first long run ({VERSION})",
         f"Run {run_name}{' (resumed)' if resume else ''} · {elapsed:.1f} h this session · {api.requests:,} archive requests",

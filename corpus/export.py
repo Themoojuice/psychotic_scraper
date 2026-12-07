@@ -48,7 +48,9 @@ def _score(text: str) -> tuple[int, list[str]]:
     return len(hits) + 2 * min(exp, 2), hits
 
 
-def export(cfg: Config, store: Store) -> None:
+def export(cfg: Config, store: Store, predict=None) -> None:
+    """Write every CSV. `predict(list_of_item_dicts) -> (grades, severities or None)`: the learner's predictions
+    on the judge's scale; when given, unjudged strong nuggets join diamonds.csv as predicted rows (v12)."""
     con = store.con
     out = cfg.export_dir
     key = secret_key(cfg).replace("'", "")
@@ -152,7 +154,7 @@ def export(cfg: Config, store: Store) -> None:
         TO '{_q(out / 'unlabelled_test.parquet')}' (FORMAT parquet, COMPRESSION zstd)""", [test_subs])
 
     _sampling_summary(store, out)
-    _nuggets(cfg, store, out)
+    _nuggets(cfg, store, out, predict=predict)
     _quote_bank(cfg, store, out)
     _data_dictionary(out)
     log(f"  wrote {', '.join(sorted(p.name for p in out.iterdir()))} to {out}")
@@ -171,7 +173,7 @@ def scrub_py(t: str) -> str:
     return _PHONE.sub("[number]", t)
 
 
-def _nuggets(cfg: Config, store: Store, out: Path) -> None:
+def _nuggets(cfg: Config, store: Store, out: Path, predict=None) -> None:
     import csv
     import hashlib
     from .nuggets import dedupe, rank_items, short
@@ -216,7 +218,7 @@ def _nuggets(cfg: Config, store: Store, out: Path) -> None:
             r[2] = d.get("family_pre", 0.0)                 # nugget_score column: the family-account score
             r[11] = short(d.get("family_cues", []))         # hindsight_cues column: the family cues
             w.writerow(r)
-    _diamonds(cfg, store, out, ranked, grp, key, tags)
+    _diamonds(cfg, store, out, ranked, grp, key, tags, predict=predict)
     _topic_summary(out, {"nuggets": [d for d in nug if d["label"] == "nugget"], "short_nuggets": short_n,
                          "gold_dust": dust, "family": fam}, tags, store)
     log(f"  nuggets: {sum(1 for d in nug if d['label'] == 'nugget'):,} strong + "
@@ -263,9 +265,14 @@ def _topic_summary(out: Path, groups: dict, tags, store: Store) -> None:
             w.writerow([slug, label] + [counts[n].get(slug, 0) for n in groups] + [gem.get(slug, 0)])
 
 
-def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dict, key: str, tags=None) -> None:
+PRED_CAP = 20000      # most predicted (ungraded) rows added to diamonds.csv
+
+
+def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dict, key: str, tags=None,
+              predict=None) -> None:
     """Diamonds: judged by the language model when available (9-10 = diamond, 8 = near-diamond),
-    otherwise the strictest heuristic shortlist."""
+    otherwise the strictest heuristic shortlist. With `predict` (v12), every unjudged strong nugget follows the
+    judged rows, tiered by the learner's predicted grade: 'predicted diamond (not graded)' and so on."""
     import csv
     import datetime as dt
     import hashlib
@@ -292,12 +299,29 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
         cands = [d for d in ranked if d["label"] == "nugget" and len(d.get("onset", [])) >= 2
                  and len(d.get("insight", [])) >= 2 and d.get("n_hindsight", 0) >= 2 and d["words"] >= 300]
         cands.sort(key=lambda d: -d["diamond_pre"])
-        rows = [("diamond (unjudged shortlist)", (None,) * 13, d) for d in cands[:100]]
+        if predict is None:
+            rows = [("diamond (unjudged shortlist)", (None,) * 13, d) for d in cands[:100]]
+    preds: dict = {}
+    if predict is not None:
+        pool = [d for d in ranked if d["label"] == "nugget" and (d["kind"], d["id"]) not in judged]
+        try:
+            grades, sevs = predict(pool) if pool else ([], None)
+            prow = []
+            for i, (d, g) in enumerate(zip(pool, grades)):
+                sv = None if sevs is None else sevs[i]
+                preds[(d["kind"], d["id"])] = (round(float(g), 1), None if sv is None else round(float(sv), 1))
+                t = ("predicted diamond (not graded)" if g >= 9 else "predicted near-diamond (not graded)" if g >= 8
+                     else "predicted (not graded)")
+                prow.append((t, (None,) * 13, d))
+            prow.sort(key=lambda t: -preds[(t[2]["kind"], t[2]["id"])][0])
+            rows += prow[:PRED_CAP]
+        except Exception as e:  # noqa: BLE001 — predictions are an extra
+            log(f"  predicted diamonds skipped ({str(e)[:80]})")
     header = ["rank", "tier", "judge_score", "stance", "severity", "onset", "insight", "phenomenology", "articulacy",
               "judge_note",
               "judged_by", "diamond_prescore", "pseudo_id", "self_disclosed_group", "subreddit", "date", "kind",
               "words", "found_via", "onset_cues", "insight_cues", "item_key", "topics", "keyword_topics",
-              "earlier_score", "earlier_judge", "text"]
+              "earlier_score", "earlier_judge", "predicted_grade", "predicted_severity", "text"]
     tags = tags or _tagger()
     with open(out / "diamonds.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
@@ -310,9 +334,14 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
                         dt.datetime.fromtimestamp(d["created_utc"], dt.timezone.utc).date().isoformat(), d["kind"],
                         d["words"], d.get("source", ""), short(d.get("onset", [])), short(d.get("insight", [])),
                         "i_" + hashlib.sha256((key + d["kind"] + d["id"]).encode()).hexdigest()[:12],
-                        j[9] or "", tags(d), "" if j[10] is None else j[10], j[11] or "", scrub_py(d["text"])])
+                        j[9] or "", tags(d), "" if j[10] is None else j[10], j[11] or "",
+                        *(("", "") if (d["kind"], d["id"]) not in preds else
+                          ("" if v is None else v for v in preds[(d["kind"], d["id"])])),
+                        scrub_py(d["text"])])
     n_d = sum(1 for t, _, _ in rows if t.startswith("diamond"))
-    log(f"  diamonds: {n_d:,} ({'judged' if judged else 'heuristic shortlist'}); {len(judged):,} posts judged")
+    n_p = sum(1 for t, _, _ in rows if t.startswith("predicted diamond"))
+    log(f"  diamonds: {n_d:,} ({'judged' if judged else 'heuristic shortlist'}); {len(judged):,} posts judged"
+        + (f"; {n_p:,} predicted diamonds among {len(preds):,} ungraded strong nuggets" if preds else ""))
 
 
 def _sampling_summary(store: Store, out: Path) -> None:

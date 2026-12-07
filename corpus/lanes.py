@@ -131,9 +131,13 @@ class Engine:
     def __init__(self, cfg: Config, store: Store, api, harvester: Harvester, judge: Judge | None, *,
                  log=print, checkpoint=lambda force=False: None, max_items_per_user: int = 500,
                  workers: int = 2, keyword_search: bool = True, seed: int = 8, family_subs: list | None = None,
-                 backlog=None, backlog_limit: int = 25000, regrade_old: bool = True):
+                 backlog=None, backlog_limit: int = 25000, regrade_old: bool = True, grade_share: float = 1.0):
         self.cfg, self.store, self.api, self.h, self.judge, self.log = cfg, store, api, harvester, judge, log
         self.backlog, self.backlog_limit, self.regrade_old = backlog, backlog_limit, regrade_old   # v10 bulk grading
+        # v12 hybrid grading: the judge sees only the learner's top `grade_share` of candidates (1.0 = all of them)
+        self.grade_share = max(0.01, min(1.0, float(grade_share)))
+        self.judge_floor = JUDGE_FLOOR
+        self.explore = EXPLORE if self.grade_share >= 1.0 else max(0.03, EXPLORE * self.grade_share)
         self.checkpoint = checkpoint
         self.cap = max_items_per_user
         self.keyword_search = keyword_search
@@ -178,11 +182,15 @@ class Engine:
         scored = score_new(self.store, self.seen)
         self.retrain(force=True, announce=True)
         self.ingest(scored)
+        self._set_floor()
         self.rebuild()
         self.log(f"[engine] {len(self.seen):,} items scored; {len(self.cands):,} unjudged diamond candidates; "
                  f"{len(self.writers):,} writers and {len(self.threads):,} threads queued; "
                  f"{len(self.judged):,} already judged")
         self.log("  " + self.model.summary())
+        if self.grade_share < 1.0 and self.model.trained:
+            self.log(f"  hybrid grading: only candidates the learner predicts at {self.judge_floor:.1f}+ go to the judge "
+                     f"(its top {self.grade_share:.0%}), plus {self.explore:.0%} random picks to keep it honest")
         if self.judge is not None and self.judge.available():
             mode = (f"{self.pool.workers} background workers" if self.pool and self.pool.threaded
                     else "between downloads")
@@ -257,22 +265,23 @@ class Engine:
         if n < MIN_LABELS or (not force and self.since_fit < max(30, int(0.15 * n))):
             return
         rows = self.store.con.execute("""
-            SELECT j.kind, j.id, j.score, j.onset, j.insight, j.phenomenology, j.articulacy,
+            SELECT j.kind, j.id, j.score, j.onset, j.insight, j.phenomenology, j.articulacy, j.severity,
                    coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '')
             FROM judgments j JOIN items i ON i.kind = j.kind AND i.id = j.id""").fetchall()
-        ds, ys, subs = [], [], []
-        for kind, id_, score, o, ins, ph, ar, text in rows:
+        ds, ys, subs, sev = [], [], [], []
+        for kind, id_, score, o, ins, ph, ar, sv, text in rows:
             d = dict(cached_score(self.store, kind, id_, text))
             d.update(kind=kind, id=id_, text=text)
             ds.append(d)
             ys.append(float(score))
             subs.append([float(v or 0) for v in (o, ins, ph, ar)])
+            sev.append(None if sv is None else float(sv))
         # unjudged candidates shape the vocabulary and latent topics (their scores are not used: there are none)
         pool = [c.get("text", "") for c in self.cands.values()]
         if len(pool) > 4000:
             pool = self.rng.sample(pool, 4000)
         try:
-            ok = self.model.fit(ds, ys, subs=subs, unlabelled=pool)
+            ok = self.model.fit(ds, ys, subs=subs, unlabelled=pool, sev=sev)
         except Exception as e:  # noqa: BLE001 — never let the learner stop the run
             self.log(f"  learner failed to train ({str(e)[:80]}); keeping the previous ranking")
             return
@@ -280,19 +289,43 @@ class Engine:
         if not ok:
             return
         keys = list(self.cands)
-        for key, p in zip(keys, self.model.predict([self.cands[k] for k in keys])):
+        cand_preds = self.model.predict([self.cands[k] for k in keys])
+        for key, p in zip(keys, cand_preds):
             self.cands[key]["pred"] = p
             if key in self.follow:
                 self.follow[key][2] = p
+        self._judged_preds = []
+        if self.grade_share < 1.0:
+            try:
+                self._judged_preds = list(self.model.predict(ds))
+            except Exception:  # noqa: BLE001
+                self._judged_preds = []
+        self._set_floor(cand_preds)
         if not announce:
             self.log("  " + self.model.summary())
             self.rebuild()
+
+    def _set_floor(self, cand_preds=None) -> None:
+        """Hybrid grading: the predicted score above which a candidate goes to the judge, set so that about
+        `grade_share` of every candidate seen (judged or waiting) clears it."""
+        if self.grade_share >= 1.0 or not self.model.trained:
+            self.judge_floor = JUDGE_FLOOR
+            return
+        import numpy as np
+        try:
+            if cand_preds is None:
+                cand_preds = [c.get("pred", 0.0) for c in self.cands.values()]
+            allp = np.asarray(list(cand_preds) + list(getattr(self, "_judged_preds", [])), float)
+            if len(allp) >= 20:
+                self.judge_floor = max(JUDGE_FLOOR, float(np.quantile(allp, 1.0 - self.grade_share)))
+        except Exception:  # noqa: BLE001 — keep the previous floor
+            pass
 
     # ================================================================ judging
     def _next_candidate(self):
         if self.confirm_q:
             return self.confirm_q.popleft(), "confirm"
-        if self.cands and self.rng.random() < EXPLORE:
+        if self.cands and self.rng.random() < self.explore:
             for _ in range(20):
                 key = self.rng.choice(tuple(self.cands))
                 c = self.cands[key]
@@ -305,7 +338,7 @@ class Engine:
                 return None, None
             key, prio = top
             if key in self.cands and key not in self.inflight and key not in self.judged:
-                if prio < JUDGE_FLOOR and self.model.trained:
+                if prio < self.judge_floor and self.model.trained:
                     self.cand_pq.set(key, prio)      # not worth judging yet; leave for exploration
                     return None, None
                 return self.cands[key], "screen"
@@ -682,7 +715,7 @@ class Engine:
         return self.backlog is not None and bool(self.backlog.pending)
 
     def _peek_none(self) -> bool:
-        return self.cand_pq.peek_prio() is None or (self.model.trained and self.cand_pq.peek_prio() < JUDGE_FLOOR)
+        return self.cand_pq.peek_prio() is None or (self.model.trained and self.cand_pq.peek_prio() < self.judge_floor)
 
     # ================================================================ reporting
     def lane_line(self) -> str:

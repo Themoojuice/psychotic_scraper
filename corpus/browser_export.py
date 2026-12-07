@@ -13,7 +13,7 @@ serves a run in Colab and a one-off snapshot made from files already in Drive. U
 pseudonymised and text scrubbed by export.py.
 
 Record keys (short, to keep shards small):
-  k item key · c category (nugget | short | gold | family) · tp topics from the judge · kt keyword topics · s judge score (null if not judged) · p predicted score
+  k item key · c category (nugget | short | gold | family) · tp topics from the judge · kt keyword topics · s judge score (null if not judged) · p predicted score (on the judge's scale from v12) · psv predicted severity (0-3)
   st stance · o/i/ph/a onset, insight, phenomenology, articulacy (0-3) · n judge note · jb judged by
   pv/pj an earlier model's score and name (v10 re-grades) · sv severity of the episode, 0-3 (v11)
   h heuristic score · sub community · d date · kd post|comment · w words · v found via · u pseudonym
@@ -105,6 +105,10 @@ def build_records(export_dir: Path, predict=None) -> list[dict]:
                 rec["tp"] = tp
             if "awaiting" in (r.get("tier") or ""):
                 rec["aw"] = 1
+        elif r.get("predicted_grade") not in ("", None):      # v12: the learner's grade for an ungraded post
+            rec["p"] = _f(r["predicted_grade"])
+            if r.get("predicted_severity") not in ("", None):
+                rec["psv"] = _f(r["predicted_severity"])
         rec.setdefault("h", _f(r.get("diamond_prescore")))
         by_key[k] = rec
     recs = list(by_key.values())

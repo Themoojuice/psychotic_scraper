@@ -781,9 +781,14 @@ class Backlog:
                 SELECT j.kind, j.id, coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '')
                 FROM judgments j JOIN items i ON i.kind = j.kind AND i.id = j.id
                 WHERE coalesce(j.model, '') <> ? ORDER BY j.score DESC""", [self.g.label]).fetchall()
-            items += [{"kind": k, "id": i, "text": scrub_py(t), "old": True} for k, i, t in rows if t]
-        cands = sorted((c for key, c in eng.cands.items() if key not in eng.inflight and c.get("text")),
-                       key=lambda c: -c.get("pred", 0.0))
+            old = [{"kind": k, "id": i, "text": scrub_py(t), "old": True} for k, i, t in rows if t]
+            share = float(getattr(eng, "grade_share", 1.0))
+            if share < 1.0:                 # v12 hybrid: re-grade only the best-scored share of the older grades
+                old = old[:max(1, int(round(share * len(old))))]
+            items += old
+        floor = float(getattr(eng, "judge_floor", 0.0)) if getattr(eng, "grade_share", 1.0) < 1.0 else -1e9
+        cands = sorted((c for key, c in eng.cands.items() if key not in eng.inflight and c.get("text")
+                        and c.get("pred", 0.0) >= floor), key=lambda c: -c.get("pred", 0.0))
         from .export import scrub_py
         items += [{"kind": c["kind"], "id": c["id"], "text": scrub_py(c["text"])} for c in cands]
         items = items[:limit]

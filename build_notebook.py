@@ -45,6 +45,19 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**New in v12: free grading**
+- **GRADER "free (learned)" costs nothing and calls no language model.** A small statistical model (word and
+  character patterns, cue counts, boosted trees) learns from the grades Claude has already made and predicts a grade
+  and severity for every ungraded strong nugget. Tested on 7,873 of Haiku's grades, it agreed with Haiku at 0.77
+  (rank correlation; two different language models agree at about 0.6-0.75), and its top fifth held 95% of Haiku's
+  diamonds. About 4 in 10 of its predicted diamonds were real diamonds and 3 in 4 at least near-diamonds, so treat
+  them as a reading list rather than grades. Predicted rows are clearly marked in diamonds.csv ("predicted diamond (not graded)") and in the reader
+  (dashed ≈ score). It can't grade from scratch: it needs a run that already has a few hundred real grades.
+- **GRADE_TOP_SHARE: the cheap middle road.** With Claude still grading, 0.2 sends it only the learner's top fifth of
+  candidates (plus a few random picks so the learner keeps learning): about 80% cheaper, and about 95% of the
+  diamonds still get a real grade.
+- **The learner itself got better** for every grader: it now also reads character patterns and predicts severity.
+
 **New in v11: severe episodes first**
 - **A new brief for the grader.** The archive's gold is the inside of severe episodes (frank psychosis or psychotic
   mania, often ending in hospital, police or involuntary care), recalled in detail afterwards, including what family,
@@ -157,7 +170,8 @@ DRIVE_FOLDER_ID = "{FOLDER_ID}"  #@param {{type:"string"}}
 RUN_HOURS = 8  #@param {{type:"slider", min:0.5, max:12, step:0.5}}
 RESUME = "resume latest"  #@param ["resume latest", "new run", "auto"]
 USE_AI_JUDGE = True  #@param {{type:"boolean"}}
-GRADER = "claude haiku"  #@param ["claude haiku", "colab gemini", "none"]
+GRADER = "claude haiku"  #@param ["claude haiku", "free (learned)", "colab gemini", "none"]
+GRADE_TOP_SHARE = 1.0  #@param {{type:"slider", min:0.05, max:1, step:0.05}}
 MAX_SPEND_USD = 5.0  #@param {{type:"number"}}
 TUNE_GRADER = "auto"  #@param ["auto", "always", "never"]
 BULK_GRADE_LIMIT = 25000  #@param {{type:"integer"}}
@@ -180,7 +194,8 @@ END = "2026-11"  #@param {{type:"string"}}
 #@markdown **DRIVE_FOLDER_NAME**: the Drive folder runs go into, found by name (made if it doesn't exist). DRIVE_FOLDER_ID, if filled in, wins.<br>
 #@markdown **RESUME**: "resume latest" keeps adding to the most recent run, even one that finished (a new run starts only if there is none).
 #@markdown "new run" always starts fresh; "auto" carries on only a run that was cut off before finishing.<br>
-#@markdown **GRADER**: "claude haiku" uses your Colab secret ANTHROPIC_API_KEY (see the setup above). "colab gemini" is the old v9 judge.<br>
+#@markdown **GRADER**: "claude haiku" uses your Colab secret ANTHROPIC_API_KEY (see the setup above). "free (learned)" uses no language model and costs nothing: it predicts grades from the ones Claude already made. "colab gemini" is the old v9 judge.<br>
+#@markdown **GRADE_TOP_SHARE**: claude haiku only: 1 grades every candidate; 0.2 grades only the learner's top fifth (about 80% cheaper, about 95% of diamonds still graded).<br>
 #@markdown **MAX_SPEND_USD**: the most Claude may spend on this run, across all its sessions. US$5 grades roughly 40,000 posts.<br>
 #@markdown **TUNE_GRADER**: "auto" re-tunes whenever there are more of your grades than last time (10-30 min, about US$0.50).<br>
 #@markdown **BULK_GRADE_LIMIT**: the most posts sent in bulk per session (re-grades first, then the most promising candidates).<br>
@@ -206,7 +221,7 @@ for _m in [m for m in sys.modules if m == "corpus" or m.startswith("corpus.")]:
 import duckdb, corpus.long_run  # noqa: F401
 # if the Settings box was skipped, fall back to its defaults
 for _k, _v in dict(DRIVE_FOLDER_NAME="Psych_scrape", DRIVE_FOLDER_ID="{FOLDER_ID}", RUN_HOURS=8, RESUME="resume latest", USE_AI_JUDGE=True, USE_PRO_CONFIRM=False, JUDGE_WORKERS=3,
-                   GRADER="claude haiku", MAX_SPEND_USD=5.0, TUNE_GRADER="auto", BULK_GRADE_LIMIT=25000,
+                   GRADER="claude haiku", GRADE_TOP_SHARE=1.0, MAX_SPEND_USD=5.0, TUNE_GRADER="auto", BULK_GRADE_LIMIT=25000,
                    REGRADE_OLD=True, STOP_WHEN_DRY=30,
                    CHECKPOINT_MINUTES=15, SHEET_EVERY_MINUTES=60, SAVE_RESUME_DB=True, MODE="quality first",
                    EXTRA_ASK_SUBS="AskReddit, NoStupidQuestions, TooAfraidToAsk",
@@ -251,6 +266,9 @@ print(f"✓ Arctic Shift archive reachable (r/schizophrenia: {meta.get('num_post
       f"{meta.get('num_comments', '?'):,} comments in the archive)")
 if not USE_AI_JUDGE or str(GRADER).startswith("none"):
     print("– Grading is switched off (collecting only)")
+elif str(GRADER).startswith("free"):
+    print("✓ Free grading: no language model and no cost. Grades are predicted from the ones Claude already made\n"
+          "  (they show as 'predicted' in diamonds.csv and the reader)")
 elif str(GRADER).startswith("claude"):
     from corpus import claude_grader as _cg
     _key = _cg.api_key()
@@ -311,7 +329,8 @@ RUN = """
 from corpus.long_run import run_long
 from IPython.display import Markdown, display
 settings = dict(DRIVE_FOLDER_ID=DRIVE_FOLDER_ID, RUN_HOURS=RUN_HOURS, RESUME=RESUME, USE_AI_JUDGE=USE_AI_JUDGE,
-                USE_PRO_CONFIRM=USE_PRO_CONFIRM, GRADER=GRADER, MAX_SPEND_USD=MAX_SPEND_USD, TUNE_GRADER=TUNE_GRADER,
+                USE_PRO_CONFIRM=USE_PRO_CONFIRM, GRADER=GRADER, GRADE_TOP_SHARE=GRADE_TOP_SHARE,
+                MAX_SPEND_USD=MAX_SPEND_USD, TUNE_GRADER=TUNE_GRADER,
                 BULK_GRADE_LIMIT=BULK_GRADE_LIMIT, REGRADE_OLD=REGRADE_OLD, STOP_WHEN_DRY=STOP_WHEN_DRY,
                 JUDGE_WORKERS=JUDGE_WORKERS, CHECKPOINT_MINUTES=CHECKPOINT_MINUTES,
                 SHEET_EVERY_MINUTES=SHEET_EVERY_MINUTES, SAVE_RESUME_DB=SAVE_RESUME_DB, MODE=MODE,

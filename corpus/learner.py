@@ -12,6 +12,14 @@ v9.6 model (scikit-learn), chosen by repeated cross-validation on 628 real judge
 The three are blended (45 / 20 / 35 on a common scale) and mapped back onto Gemini's 1-10 scale with a line fitted
 to the out-of-fold predictions. Each part is optional: anything that fails or lacks data drops out.
 Without scikit-learn it falls back to a ridge on the cue counts.
+
+v12 adds two parts once there are enough grades (tested by 5-fold cross-validation on 7,873 Claude Haiku v11
+grades: agreement with Haiku rose from 0.75 to 0.77, and the model's top fifth went from holding 92% to 95% of
+Haiku's diamonds):
+  - chars: ridge regression on character 3-5-grams (spelling, slang and word fragments the word model misses)
+  - sev:   the word features predicting the judge's severity rating (0-3), which also feeds the blend
+and, from 200 grades, the blend weights are learnt from the out-of-fold predictions (non-negative least squares)
+instead of fixed. predict_severity() gives the predicted severity on its own.
 """
 from __future__ import annotations
 
@@ -21,7 +29,12 @@ import re
 MIN_LABELS = 40
 TEXT_CHARS = 8000
 MAX_UNLABELLED = 4000
-WEIGHTS = {"text": 0.45, "parts": 0.20, "cues": 0.35}
+WEIGHTS = {"text": 0.45, "parts": 0.20, "cues": 0.35, "chars": 0.20, "sev": 0.15}
+CHAR_MIN = 300          # grades needed before the character n-gram part is added
+SEV_MIN = 100           # severity ratings needed before the severity part is added
+LEARN_WEIGHTS_MIN = 200  # grades needed before the blend weights are learnt rather than fixed
+PART_NAMES = {"text": "words", "parts": "sub-scores", "cues": "cue trees", "chars": "character n-grams",
+              "sev": "severity"}
 
 
 def fallback(d: dict) -> float:
@@ -94,6 +107,7 @@ class QualityModel:
         self.log = log
         self.trained = False
         self.n = 0
+        self.n_target = 0
         self.cv_corr: float | None = None
         self.heur_corr: float | None = None
         self.top20: float | None = None
@@ -101,8 +115,12 @@ class QualityModel:
         self.parts: list[str] = []
         self._fitted: dict = {}
         self._z: dict = {}
+        self._w: dict = dict(WEIGHTS)
+        self._cv = None
+        self.sev_corr: float | None = None
         self._cal = (5.0, 1.0)
         self._model = None
+        self._eq = None
         self._mu = self._sd = None
         try:
             from sklearn.feature_extraction.text import TfidfVectorizer  # noqa: F401
@@ -128,6 +146,13 @@ class QualityModel:
                 break
             except ValueError:          # too few documents or words for this setting
                 continue
+        self._cv = None
+        if self.n_target >= CHAR_MIN:
+            try:
+                self._cv = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=5, max_features=150_000,
+                                           sublinear_tf=True, dtype=np.float32).fit([t[:4000] for t in texts])
+            except Exception:  # noqa: BLE001 — an extra, not a requirement
+                self._cv = None
         self._lb = self._svd = None
         if len(texts) >= 60:
             try:
@@ -152,12 +177,24 @@ class QualityModel:
         parts.append(csr_matrix(D * 0.35))
         return hstack(parts).tocsr()
 
+    def _chars(self, ds):
+        if self._cv is None:
+            return None
+        return self._cv.transform([(d.get("text") or "")[:4000] for d in ds])
+
     # ------------------------------------------------------------ the three parts
-    def _fit_parts(self, X, D, y, S):
+    def _fit_parts(self, X, D, y, S, C=None, V=None):
+        import numpy as np
         from sklearn.linear_model import Ridge
         out = {"text": Ridge(alpha=0.5).fit(X, y)}
         if S is not None:
             out["parts"] = Ridge(alpha=0.5).fit(X, S)
+        if C is not None:
+            out["chars"] = Ridge(alpha=2.0).fit(C, y)
+        if V is not None:
+            m = ~np.isnan(V)
+            if m.sum() >= SEV_MIN:
+                out["sev"] = Ridge(alpha=1.0).fit(X[np.where(m)[0]], V[m])
         if len(y) >= 80:
             try:
                 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -168,29 +205,48 @@ class QualityModel:
         return out
 
     @staticmethod
-    def _part_preds(models, X, D) -> dict:
+    def _part_preds(models, X, D, C=None) -> dict:
         out = {}
         for name, m in models.items():
-            p = m.predict(D if name == "cues" else X)
+            if name == "chars" and C is None:
+                continue
+            p = m.predict(D if name == "cues" else C if name == "chars" else X)
             out[name] = p.sum(1) if name == "parts" else p
         return out
 
     def _blend(self, preds: dict):
         import numpy as np
-        names = [n for n in self.parts if n in preds]
-        tot = sum(WEIGHTS[n] for n in names)
-        z = sum(WEIGHTS[n] / tot * (np.asarray(preds[n], float) - self._z[n][0]) / self._z[n][1] for n in names)
+        names = [n for n in self.parts if n in preds and self._w.get(n, 0) > 0]
+        tot = sum(self._w[n] for n in names) or 1.0
+        z = sum(self._w[n] / tot * (np.asarray(preds[n], float) - self._z[n][0]) / self._z[n][1] for n in names)
         a, b = self._cal
         return a + b * z
 
+    def _learn_weights(self, oof: dict, y) -> None:
+        """Blend weights from the out-of-fold predictions: non-negative least squares on the standardised parts."""
+        import numpy as np
+        self._w = {n: WEIGHTS[n] for n in self.parts}
+        if len(y) < LEARN_WEIGHTS_MIN or len(self.parts) < 2:
+            return
+        try:
+            from scipy.optimize import nnls
+            Z = np.column_stack([(oof[n] - self._z[n][0]) / self._z[n][1] for n in self.parts])
+            c, _ = nnls(Z, np.asarray(y, float) - float(np.mean(y)))
+            if c.sum() > 0:
+                self._w = {n: float(v / c.sum()) for n, v in zip(self.parts, c)}
+        except Exception:  # noqa: BLE001 — fixed weights are fine
+            pass
+
     # ------------------------------------------------------------ public
     def fit(self, ds: list[dict], scores: list[float], subs: list | None = None,
-            unlabelled: list[str] | None = None) -> bool:
-        """Train on judged accounts. `subs`: Gemini's four sub-scores per account (optional); `unlabelled`:
-        texts of unjudged candidates, which only shape the vocabulary and latent topics."""
+            unlabelled: list[str] | None = None, sev: list | None = None) -> bool:
+        """Train on judged accounts. `subs`: the judge's four sub-scores per account (optional); `unlabelled`:
+        texts of unjudged candidates, which only shape the vocabulary and latent topics; `sev`: the judge's
+        severity rating (0-3, None where it gave none)."""
         import numpy as np
         if len(ds) < MIN_LABELS:
             return False
+        self.n_target = len(ds)
         y = np.asarray(scores, float)
         num = np.asarray([numeric(d) + (style(d) if self._sk else []) for d in ds], float)
         self._mu, self._sd = num.mean(0), num.std(0) + 1e-6
@@ -206,27 +262,45 @@ class QualityModel:
         self._fit_vectorisers([(d.get("text") or "")[:TEXT_CHARS] for d in ds] + [t[:TEXT_CHARS] for t in extra])
         D = self._dense(ds)
         X = self._sparse(ds, D)
+        C = self._chars(ds)
+        V = None
+        if sev is not None and len(sev) == len(ds):
+            V = np.asarray([np.nan if v is None else float(v) for v in sev], float)
+            if (~np.isnan(V)).sum() < SEV_MIN:
+                V = None
         # out-of-fold predictions: how well it ranks unseen accounts, and how to put the parts on one scale
         k = 4 if len(ds) >= 80 else 3
         fold = np.random.default_rng(0).permutation(len(ds)) % k
         oof: dict = {}
         for f in range(k):
             te, tr = np.where(fold == f)[0], np.where(fold != f)[0]
-            got = self._part_preds(self._fit_parts(X[tr], D[tr], y[tr], None if S is None else S[tr]), X[te], D[te])
+            got = self._part_preds(self._fit_parts(X[tr], D[tr], y[tr], None if S is None else S[tr],
+                                                   None if C is None else C[tr], None if V is None else V[tr]),
+                                   X[te], D[te], None if C is None else C[te])
             for name, p in got.items():
                 oof.setdefault(name, np.zeros(len(ds)))[te] = p
-        self.parts = [n for n in ("text", "parts", "cues") if n in oof]
+        self.parts = [n for n in ("text", "parts", "cues", "chars", "sev") if n in oof]
         self._z = {n: (float(oof[n].mean()), float(oof[n].std() + 1e-9)) for n in self.parts}
+        self.sev_corr = None
+        if "sev" in oof and V is not None:
+            m = ~np.isnan(V)
+            self.sev_corr = rank_corr(oof["sev"][m], V[m])
+        self._learn_weights(oof, y)
         self._cal = (0.0, 1.0)
         zb = self._blend(oof)
         b = float(np.cov(zb, y, bias=True)[0, 1] / (zb.var() + 1e-9))
         self._cal = (float(y.mean() - b * zb.mean()), b)
         blended = self._blend(oof)
+        # v12: equating. The blend is squeezed towards the middle (regression always is); mapping its quantiles onto
+        # the judge's own grade quantiles puts predictions on the judge's scale, so "predicted 9+" means roughly the
+        # same share of posts as the judge's 9+. Ranking is unchanged.
+        qs = np.linspace(0, 1, 201)
+        self._eq = (np.quantile(blended, qs), np.quantile(y, qs))
         self.cv_corr = rank_corr(blended, y)
         self.top20 = top_recall(blended, y)
-        self._fitted = self._fit_parts(X, D, y, S)
+        self._fitted = self._fit_parts(X, D, y, S, C, V)
         self.trained, self.n = True, len(ds)
-        self.kind = " + ".join({"text": "words", "parts": "sub-scores", "cues": "cue trees"}[n] for n in self.parts)
+        self.kind = " + ".join(PART_NAMES[n] for n in self.parts)
         return True
 
     def _fit_numpy(self, ds, y) -> bool:
@@ -255,8 +329,26 @@ class QualityModel:
         if not self._sk:
             p = np.hstack([D, np.ones((len(ds), 1))]) @ self._model
         else:
-            p = self._blend(self._part_preds(self._fitted, self._sparse(ds, D), D))
+            p = self._blend(self._part_preds(self._fitted, self._sparse(ds, D), D, self._chars(ds)))
         return [float(v) for v in np.clip(p, 1.0, 10.0)]
+
+    def predict_grade(self, ds: list[dict]) -> list[float]:
+        """Predictions on the judge's own scale (equated; same order as predict). Before training: predict()."""
+        p = self.predict(ds)
+        if not p or self._eq is None:
+            return p
+        import numpy as np
+        x, g = self._eq
+        x = np.maximum.accumulate(x)            # interpolation needs a non-decreasing grid
+        return [float(v) for v in np.clip(np.interp(p, x, g), 1.0, 10.0)]
+
+    def predict_severity(self, ds: list[dict]) -> list[float] | None:
+        """Predicted severity of the episode (0-3), or None if the model has no severity part."""
+        if not ds or not self.trained or "sev" not in self._fitted:
+            return None
+        import numpy as np
+        p = self._fitted["sev"].predict(self._sparse(ds, self._dense(ds)))
+        return [float(v) for v in np.clip(p, 0.0, 3.0)]
 
     def summary(self) -> str:
         if not self.trained:
@@ -264,5 +356,7 @@ class QualityModel:
         c = "?" if self.cv_corr is None else f"{self.cv_corr:.2f}"
         h = "?" if self.heur_corr is None else f"{self.heur_corr:.2f}"
         t = "" if self.top20 is None else f"; {self.top20:.0%} of 9+ posts land in its top fifth"
+        if self.sev_corr is not None:
+            t += f"; severity predicted at {self.sev_corr:.2f}"
         return (f"learner ({self.kind}): trained on {self.n:,} judged posts; ranks them at {c} vs {h} for the "
                 f"rule-based score{t}")
