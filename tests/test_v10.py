@@ -224,7 +224,7 @@ def test_v10_end_to_end_claude_grades_and_batches(tmp_path, monkeypatch):
     models = dict(con.execute("SELECT model, count(*) FROM judgments GROUP BY 1").fetchall())
     spent = float(con.execute("SELECT value FROM state WHERE key = 'claude:spent_usd'").fetchall()[0][0])
     con.close()
-    assert set(models) == {"claude-haiku-5-5 (v10_reason)"} and spent > 0
+    assert set(models) == {"claude-haiku-5-5 (v11_reason)"} and spent > 0
     assert not fake.batch_reqs and fake.calls       # a fresh run has no backlog: the live judge grades as it goes
     st = Path([v for v in drive.store.values() if v["name"] == "status.txt"][0]["snap"]).read_text()
     assert "grading with claude-haiku-5-5" in st and "Claude US$" in st and "DONE" in st
@@ -321,3 +321,33 @@ def test_calibration_never_caps_out_diamonds():
     g = cg.grader_from_config(FakeAnthropic(lambda t, p: 10), {"variant": "v10", "calibration": [2.89, 0.6]},
                               budget_usd=1, log=lambda m: None)
     assert g.calibration == (0.0, 1.0) and g.rate("x")["score"] == 10
+
+
+def test_v11_severity_and_recall_cues():
+    from corpus.nuggets import score_text
+    base = ("Looking back, when I was psychotic I genuinely believed the neighbours were reading my thoughts. "
+            "At the time I was convinced it was real. It started slowly with not sleeping and colours seemed brighter. "
+            "I now realise none of it was real and I've been stable for two years. ") * 3
+    severe = base + ("I was sectioned and spent six weeks on a locked ward. My mum later told me I had been talking to the "
+                     "TV for days, and apparently I tried to walk into traffic. I don't remember most of the first week.")
+    mild = base + "Mostly it was panic attacks and intrusive thoughts, and sleep paralysis at night. Am I psychotic?"
+    a, b, c = score_text(base), score_text(severe), score_text(mild)
+    assert b["n_severe"] >= 2 and b["n_relayed"] >= 2 and b["diamond_pre"] > a["diamond_pre"] + 2
+    assert c["n_mild"] >= 2 and c["diamond_pre"] < a["diamond_pre"]
+
+
+def test_v11_rubric_grades_severity(tmp_path):
+    from corpus.judge import parse_judgment
+    d = parse_judgment('{"score": 9, "severity": 3, "onset": 2, "insight": 3, "phenomenology": 3, "articulacy": 2}')
+    assert d["severity"] == 3.0 and parse_judgment('{"score": 5}')["severity"] is None
+    fake = FakeAnthropic(lambda t, p: 8)
+    g = cg.Grader(fake, variant="v11_reason", budget_usd=1, log=lambda m: None)
+    assert "SEVERE episodes" in g._system and '"severity": n' in g._system and "Example" not in g._system
+    s = Store(tmp_path / "s.duckdb")
+    r = {**d, "model": g.label, "note": "", "stance": "retrospective", "topics": []}
+    store_judgment(s, {"kind": "post", "id": "x"}, r, "screen")
+    assert s.con.execute("SELECT severity FROM judgments").fetchall()[0][0] == 3.0
+    gold, silver = _gold_world()
+    cfg = cg.tune(fake, gold, silver[:20], workers=2, log=lambda m: None,
+                  variants=[v for v, x in cg.VARIANTS.items() if x["rubric"] == cg.CURRENT_RUBRIC])
+    assert cfg["variant"].startswith("v11") and cfg["anchors"] == [] and cfg["report"][0]["n_gold"] == 25

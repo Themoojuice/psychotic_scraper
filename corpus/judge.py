@@ -74,6 +74,11 @@ def parse_judgment(text: str) -> dict | None:
         tp = re.split(r"[,;/]\s*", tp)
     out["topics"] = [t for t in dict.fromkeys(str(x).strip().lower() for x in tp if x) if t in TOPICS]
     out["note"] = str(d.get("note", ""))[:200]
+    try:            # v11 rubrics also grade how severe the state was (0-3)
+        sv = d.get("severity")
+        out["severity"] = None if sv in (None, "") else max(0.0, min(3.0, float(sv)))
+    except (TypeError, ValueError):
+        out["severity"] = None
     return out
 
 
@@ -383,11 +388,12 @@ def store_judgment(store: Store, item: dict, r: dict, stage: str, screen_score: 
             prev_s, prev_m = ps0, pm0
     store.con.execute(
         "INSERT OR REPLACE INTO judgments (kind, id, score, onset, insight, phenomenology, articulacy, note, model, "
-        "stance, stage, screen_score, topics, prev_score, prev_model, raw_score) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "stance, stage, screen_score, topics, prev_score, prev_model, raw_score, severity) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [item["kind"], item["id"], r["score"], r["onset"], r["insight"], r["phenomenology"], r["articulacy"],
          r["note"], r.get("model", ""), r.get("stance", ""), stage,
          screen_score if screen_score is not None else r["score"], ",".join(r.get("topics") or []),
-         prev_s, prev_m, r.get("raw_score")])
+         prev_s, prev_m, r.get("raw_score"), r.get("severity")])
 
 
 def judge_candidates(store: Store, judge: Judge, candidates: list[dict], limit: int, deadline: float | None = None,

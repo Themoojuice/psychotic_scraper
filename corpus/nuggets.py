@@ -112,6 +112,45 @@ EXPERIENCE = _rx([
     r"\binvincible\b", r"\bmission\b", r"\bspecial\b", r"\bterrif", r"\bfear\b", r"\bscared\b", r"\bmeaning\b",
     r"\bconnected\b", r"\bpatterns?\b", r"\bcoincidences?\b", r"\breality\b",
 ])
+# v11: how severe the state was (frank psychosis or psychotic mania, usually reaching hospital, police or
+# involuntary care): the archive values insight into severe states above insight into mild ones
+SEVERE = _rx([
+    r"\b(?:psych(?:iatric)? ward|psych unit|mental (?:hospital|health unit)|inpatient|locked ward|psych ?(?:er|e\.r\.|emergency)|icu)\b",
+    r"\b(?:sectioned|involuntar(?:y|ily)|committed|5150|72[- ]hour hold|baker act(?:ed)?|treatment order|on a section)\b",
+    r"\b(?:restrain(?:ed|ts)|sedated|forcibly (?:medicated|injected)|injection in my|shot in (?:my|the) (?:butt|arm|leg))\b",
+    r"\b(?:police|cops|ambulance|paramedics) (?:came|showed up|were called|took me|picked me up|found me|arrested me)\b",
+    r"\b(?:catatoni[ac]\w*|mute for|couldn't (?:speak|move) for)\b",
+    r"\b(?:full[- ]blown|severe|florid|acute) (?:psychosis|psychotic episode|mania|manic episode)\b",
+    r"\b(?:psychotic break|manic psychosis|first[- ]episode psychosis|drug[- ]induced psychosis|postpartum psychosis)\b",
+    r"\bi (?:truly |genuinely |really )?(?:thought|believed|was convinced) (?:that )?i was (?:god|jesus|the messiah|the antichrist|"
+    r"the chosen one|a prophet|immortal|dead|in hell|in a simulation|being tested|the devil)\b",
+    r"\bi (?:thought|believed) (?:that )?(?:the world|everyone|my family|the apocalypse) (?:was ending|was going to end|"
+    r"were (?:actors|robots|replaced|impostors))\b",
+    r"\b(?:command hallucinations?|voices (?:told|commanded|ordered) me to)\b",
+    r"\b(?:ran|walked|wandered) (?:naked|into traffic|for miles|out of the house)\b", r"\bclozapine\b", r"\b(?:ect|electroconvulsive)\b",
+    r"\b(?:lost|missing) (?:days|weeks|months) of\b", r"\bfor (?:days|weeks|months) i (?:couldn't|didn't|wasn't)\b",
+])
+# remembering the acute phase, or piecing it together from what others told them
+RELAYED = _rx([
+    r"\b(?:my )?(?:mum|mom|mother|dad|father|parents|wife|husband|partner|boyfriend|girlfriend|sister|brother|friends?|family|"
+    r"roommate|flatmate)\b[^.!?]{0,30}\b(?:told|tells|said|says|later told) me (?:that )?i\b",
+    r"\b(?:the )?(?:nurses?|doctors?|staff|psychiatrist|police|cops|paramedics)\b[^.!?]{0,20}\b(?:told|said to) me (?:that )?i\b",
+    r"\b(?:apparently|reportedly) i\b", r"\bi (?:was|got) told (?:later )?(?:that )?i\b",
+    r"\bi (?:later )?(?:found out|learned|learnt|heard) (?:later )?(?:that )?i (?:had|was|did|said|kept|tried|ran|called)\b",
+    r"\bi (?:don't|do not|barely|hardly|can't|cannot) remember (?:most|much|any|a lot|large parts|chunks|the worst)\b",
+    r"\b(?:i only|only) remember (?:bits|fragments|flashes|snippets|parts|pieces)\b", r"\bpieced (?:it )?together\b",
+    r"\bfrom what (?:i've been|i was|they|people|my family|others|everyone) (?:told|said|tell)\b",
+    r"\b(?:my|the) (?:medical |hospital )?(?:records|notes|chart|discharge summary) (?:say|said|says|show|showed|describe)\b",
+    r"\b(?:they|people|everyone) (?:said|told me) i (?:was|kept|had been)\b",
+])
+# milder states: valuable elsewhere, but not what this archive is short of
+MILD = _rx([
+    r"\b(?:panic attacks?|social anxiety|generali[sz]ed anxiety|health anxiety)\b", r"\bintrusive thoughts?\b", r"\bocd\b",
+    r"\bam i (?:psychotic|going crazy|schizophrenic|developing)\b", r"\bdo i have (?:psychosis|schizophrenia)\b",
+    r"\bi (?:think|feel like|worry) i(?:'m| am| might be)? (?:becoming|getting|going) (?:psychotic|crazy|schizophrenic)\b",
+    r"\b(?:hypnagogic|hypnopompic|sleep paralysis)\b", r"\bschizoid\b", r"\bavoidant\b", r"\bbpd\b|\bborderline\b",
+    r"\bjust (?:a little|slightly|mildly) paranoid\b", r"\b(?:high|stoned) and (?:got|felt) paranoid\b",
+])
 QUESTION_ONLY = re.compile(r"^\s*(?:do|does|did|is|am|are|can|could|should|has|have|anyone|has anyone|will)\b[^.!]{0,160}\?\s*$", re.I)
 # a family member as the subject of illness ("my son was diagnosed with schizophrenia"), not just mentioned
 CARER = re.compile(
@@ -150,6 +189,7 @@ def score_text(text: str | None, vote_pct: float | None = None) -> dict:
     h, n, r = _hits(HINDSIGHT, t), _hits(NARRATIVE, t), _hits(RECOVERY, t)
     a, e = _hits(ACTIVE, t), _hits(EXPERIENCE, t)
     o, ins = _hits(ONSET, t), _hits(INSIGHT, t)
+    sev, rel, mild = _hits(SEVERE, t), _hits(RELAYED, t), _hits(MILD, t)
     narr = len(FIRST_PAST.findall(t)) / max(1, t.count(".") + t.count("\n") + 1)
     length = min(1.2, math.log1p(words) / math.log1p(600)) if words else 0.0
     # a rich first-person account that mentions a relative's diagnosis is still a first-person account
@@ -179,11 +219,14 @@ def score_text(text: str | None, vote_pct: float | None = None) -> dict:
     else:
         label = ""
     # shortlist score for diamonds: retrospective depth plus onset and reflective-insight cues, favouring substance
+    # v11: severe episodes and recalled (or relayed) acute phases first; mild-only material down
     diamond_pre = (core + 0.7 * min(len(o), 5) + 0.6 * min(len(ins), 5) + 1.0 * length
+                   + 0.8 * min(len(sev), 4) + 0.9 * min(len(rel), 3) - (0.6 * min(len(mild), 3) if not sev else 0.0)
                    - (1.5 if words < 200 else 0.0) - (3.0 if label != "nugget" else 0.0))
     return {"score": round(score, 3), "core": round(core, 3), "label": label, "words": words,
             "hindsight": h + n, "recovery": r, "active": a, "experience": e, "onset": o, "insight": ins,
             "n_hindsight": len(h), "n_narrative": len(n), "carer": carer, "diamond_pre": round(diamond_pre, 3),
+            "severe": sev, "relayed": rel, "n_severe": len(sev), "n_relayed": len(rel), "n_mild": len(mild),
             "family_cues": fo, "family_pre": round(1.2 * length + 0.6 * min(len(fo), 5) + 0.15 * min(len(e), 8)
                                                    + 0.5 * min(third / 10, 1.0), 3) if family else 0.0}
 
@@ -221,10 +264,15 @@ ASK_TITLE = re.compile(
     r"|(?:first|early|warning) signs|(?:family members?|loved ones?|parents|partners|spouses|siblings|caregivers?) of",
     re.I)
 PSYCH_TERM = re.compile(r"schizo|psychos|psychotic|bipolar|manic|mania|delusion|hallucinat|hearing voices|paranoi", re.I)
-EXTRA_ASK_QUERIES = ["schizophrenia", "schizophrenic", "psychosis", "psychotic", "bipolar", "manic", "delusions"]
-TITLE_QUERIES = ["experience", "looking back", "recovered", "describe", "story", "delusions", "what was it like",
+# v11: severe episodes and recalled acute phases first (new queries run before the ones already done)
+EXTRA_ASK_QUERIES = ["psych ward", "psychotic break", "sectioned", "involuntary", "schizophrenia", "schizophrenic",
+                     "psychosis", "psychotic", "bipolar", "manic", "delusions"]
+TITLE_QUERIES = ["psych ward", "hospitalized", "hospitalised", "sectioned", "involuntary", "psychotic break",
+                 "full blown", "manic episode", "catatonic", "what happened", "don't remember", "my episode",
+                 "experience", "looking back", "recovered", "describe", "story", "delusions", "what was it like",
                  "first episode", "hindsight", "insight"]
-HINDSIGHT_QUERIES = ['"looking back"', '"in hindsight"', '"at the time I"', '"felt so real"', '"when I was psychotic"']
+HINDSIGHT_QUERIES = ['"told me I was"', '"apparently I"', '"I don\'t remember much"', '"psych ward"',
+                     '"looking back"', '"in hindsight"', '"at the time I"', '"felt so real"', '"when I was psychotic"']
 
 
 def flatten_tree(node, out: list[dict]) -> None:

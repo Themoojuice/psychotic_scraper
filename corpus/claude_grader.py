@@ -81,6 +81,45 @@ STANCE: "retrospective" (looking back on an episode that has passed), "current" 
 onset under way), "mixed", or "other" (not the writer's own experience).
 """ + TOPIC_LIST
 
+RUBRIC_V11 = """You grade first-person Reddit accounts of psychosis or mania for a psychiatry teaching archive.
+What the archive most needs, and rarely gets, is the inside of SEVERE episodes: frank psychosis or psychotic mania
+(fixed delusions acted on, hallucinations, thought disorder, catatonia; often ending in hospital, police or
+involuntary care), recalled in detail afterwards. Insight into a severe state is worth far more than insight into a
+mild one: the more psychotic the writer was, the more valuable a detailed account becomes. Many people remember little
+of their worst days. An account pieced together from what family, friends, staff or medical records told them about
+what they said, did and believed counts as fully as direct memory.
+
+Grade five criteria, 0-3 each:
+SEVERITY: how severe the state described was.
+  0 no psychosis or mania (anxiety, low mood, intrusive thoughts, depersonalisation on its own, a question).
+  1 mild or brief: fleeting paranoia, hypnagogic or intoxication experiences, hypomania.
+  2 a clear psychotic or manic episode: firm delusions or hallucinations that changed what they did.
+  3 severe: delusions acted on, out of touch with reality for days or longer, disorganisation or catatonia, danger to
+    self or others, hospital, police or involuntary care.
+PHENOMENOLOGY: how much of the acute phase itself is recovered, at its height: what they believed, perceived, said and
+did, from memory or from what others told them.
+  0 none. 1 a summary. 2 some specific scenes. 3 rich, particular detail of the worst of it.
+ONSET: the early, subtle changes before it was obvious (perception, meaning, sleep, mood, thinking, behaviour).
+  0 absent. 1 in passing. 2 some sequence or detail. 3 a vivid, step-by-step account of how it crept in.
+INSIGHT: hindsight on what was happening in their mind, why it felt real, and how insight returned (or didn't).
+  0 none, or still convinced. 1 a label or a sentence. 2 genuine reflection. 3 rich, specific reflection.
+ARTICULACY: clear, vivid, memorable writing. 0 hard to follow. 1 plain. 2 clear and engaging. 3 striking.
+
+SCORE, 1-10: how valuable this is to the archive.
+  9-10 a severe episode (severity 3) recalled in rich detail, from memory or from what others told them, with real
+       hindsight. You would hand it to a trainee. Rare.
+  7-8  a severe episode told with good detail, or a clear episode (severity 2) told exceptionally well.
+  5-6  a genuine episode with one or two strengths, or a severe one told thinly.
+  3-4  thin, brief or mostly a question; or a mild experience, however well written.
+  1-2  not the writer's own experience of psychosis or mania, or incoherent.
+Hard limits: severity 0 or 1 scores at most 5, however vivid or insightful. An episode still under way, with no
+hindsight yet, rarely goes above 6. Judge the account, not the writing alone: a severe episode told plainly but in
+detail outranks a mild one told beautifully.
+
+STANCE: "retrospective" (looking back on an episode that has passed), "current" (happening to them now), "mixed", or
+"other" (not the writer's own experience).
+""" + TOPIC_LIST
+
 FMT_DIRECT = ('Reply with JSON only, no other text:\n{"score": n, "onset": n, "insight": n, "phenomenology": n, '
               '"articulacy": n, "stance": "...", "topics": ["..."], "note": "under 15 words on what lifts or sinks it"}')
 FMT_REASON = ('Reply with JSON only, no other text. Fill "evidence" first (under 15 words each, from the account), '
@@ -89,6 +128,15 @@ FMT_REASON = ('Reply with JSON only, no other text. Fill "evidence" first (under
               '"stance": "...", "topics": ["..."], "note": "under 15 words on what lifts or sinks it"}')
 
 # prompt variants tried by tune(); cheapest first, so ties go to the cheaper one
+FMT_V11_DIRECT = ('Reply with JSON only, no other text:\n{"score": n, "severity": n, "phenomenology": n, "onset": n, '
+                  '"insight": n, "articulacy": n, "stance": "...", "topics": ["..."], '
+                  '"note": "under 15 words on what lifts or sinks it"}')
+FMT_V11_REASON = ('Reply with JSON only, no other text. Fill "evidence" first (under 15 words each, from the account), '
+                  'then grade from it:\n{"evidence": {"severity": "...", "phenomenology": "...", "onset": "...", '
+                  '"insight": "..."}, "score": n, "severity": n, "phenomenology": n, "onset": n, "insight": n, '
+                  '"articulacy": n, "stance": "...", "topics": ["..."], "note": "under 15 words on what lifts or sinks it"}')
+CURRENT_RUBRIC = "v11"     # a config tuned on another rubric is re-tuned (and everything re-graded) on the next run
+
 VARIANTS = {
     # think: None = thinking switched off (fast, cheap); "low" = Haiku thinks briefly before answering
     "v9": {"rubric": "v9", "anchors": 0, "reason": False, "samples": 1, "think": None},
@@ -100,9 +148,14 @@ VARIANTS = {
     "v10_reason_ex8": {"rubric": "v10", "anchors": 8, "reason": True, "samples": 1, "think": None},
     "v10_think_ex8": {"rubric": "v10", "anchors": 8, "reason": False, "samples": 1, "think": "low"},
     "v10_reason_ex8_x3": {"rubric": "v10", "anchors": 8, "reason": True, "samples": 3, "think": None},
+    # v11 (7 Dec 2026): severe episodes and recalled or relayed acute phases first. No worked examples: the 25 blind
+    # grades were made against the older brief, and leaving them out keeps a full re-grade inside the budget.
+    "v11": {"rubric": "v11", "anchors": 0, "reason": False, "samples": 1, "think": None},
+    "v11_reason": {"rubric": "v11", "anchors": 0, "reason": True, "samples": 1, "think": None},
+    "v11_think": {"rubric": "v11", "anchors": 0, "reason": False, "samples": 1, "think": "low"},
 }
 MIN_SUCCESS = 0.8          # a prompt whose replies can't be read this often is out, however well the rest agree
-DEFAULT_VARIANT = "v10_reason"
+DEFAULT_VARIANT = "v11_reason"
 
 
 def api_key() -> str | None:
@@ -191,6 +244,8 @@ class Grader:
     def _build_system(self) -> str:
         if self.v["rubric"] == "v9":
             rubric = RUBRIC_V9.split("Reply with JSON only")[0].rstrip()
+        elif self.v["rubric"] == "v11":
+            rubric = RUBRIC_V11.rstrip()
         else:
             rubric = RUBRIC_V10.rstrip()
         parts = [rubric]
@@ -206,7 +261,11 @@ class Grader:
                      + (f'; his note: "{a["note"]}"' if a.get("note") else ""))
                 parts.append(f"--- Example {i} (his grades: {g})\n{txt[:ANCHOR_CHARS]}{' [...cut]' if cut else ''}")
             parts.append("--- end of examples")
-        parts.append("The account to grade is in the next message. " + (FMT_REASON if self.v["reason"] else FMT_DIRECT))
+        if self.v["rubric"] == "v11":
+            fmt = FMT_V11_REASON if self.v["reason"] else FMT_V11_DIRECT
+        else:
+            fmt = FMT_REASON if self.v["reason"] else FMT_DIRECT
+        parts.append("The account to grade is in the next message. " + fmt)
         return "\n\n".join(parts)
 
     def params(self, text: str, sample: int = 0, max_tokens: int | None = None) -> dict:
@@ -307,6 +366,8 @@ class Grader:
         d = dict(outs[0])
         for k in ("score", "onset", "insight", "phenomenology", "articulacy"):
             d[k] = round(sum(o[k] for o in outs) / len(outs), 2)
+        sv = [o.get("severity") for o in outs if o.get("severity") is not None]
+        d["severity"] = round(sum(sv) / len(sv), 2) if sv else None
         d["raw_score"] = d["score"]
         a, b = self.calibration
         d["score"] = round(min(10.0, max(1.0, a + b * d["raw_score"])), 2)
@@ -397,16 +458,15 @@ def load_gold(grading_set: dict, grades: dict) -> list[dict]:
 
 def silver_sample(store: Store, n: int = 150, exclude_keys: set | None = None, secret: str = "", seed: int = 10) -> list:
     """Old (Gemini) judgments with their texts, spread across the score range."""
+    # the older (Gemini) grade: still in score where it hasn't been re-graded, kept in prev_score where it has
     rows = store.con.execute("""
-        SELECT j.kind, j.id, j.score, coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '') AS text
+        SELECT j.kind, j.id,
+               CASE WHEN coalesce(j.model, '') LIKE 'claude%' THEN j.prev_score ELSE j.score END AS s,
+               coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '') AS text
         FROM judgments j JOIN items i ON i.kind = j.kind AND i.id = j.id
-        WHERE coalesce(j.model, '') NOT LIKE 'claude%' AND coalesce(j.prev_model, '') NOT LIKE 'claude%'
-          AND j.score IS NOT NULL""").fetchall()
-    if not rows:            # everything already re-graded: use the earlier grades kept alongside
-        rows = store.con.execute("""
-            SELECT j.kind, j.id, j.prev_score, coalesce(i.title || chr(10) || chr(10), '') || coalesce(i.body, '')
-            FROM judgments j JOIN items i ON i.kind = j.kind AND i.id = j.id
-            WHERE j.prev_score IS NOT NULL AND coalesce(j.prev_model, '') NOT LIKE 'claude%'""").fetchall()
+        WHERE (coalesce(j.model, '') NOT LIKE 'claude%' AND j.score IS NOT NULL)
+           OR (coalesce(j.model, '') LIKE 'claude%' AND j.prev_score IS NOT NULL
+               AND coalesce(j.prev_model, '') NOT LIKE 'claude%')""").fetchall()
     ex = exclude_keys or set()
     rows = [r for r in rows if not (secret and itemkey(secret, r[0], r[1]) in ex) and len(r[3] or "") > 200]
     rng = random.Random(seed)
@@ -480,10 +540,12 @@ def tune(client, gold: list, silver: list, model: str = MODEL, variants: list | 
 
     Worked examples come from his grades, so variants are compared on the posts he graded that are NOT examples.
     Returns the chosen config (with calibration onto his scale) and a report of every variant."""
-    anchors = select_anchors(gold, 8)
+    wanted = [v for v in (variants or list(VARIANTS)) if v in VARIANTS]
+    # worked examples are only set aside when some variant uses them; otherwise every one of his grades is a test
+    anchors = select_anchors(gold, 8) if any(VARIANTS[v]["anchors"] for v in wanted) else []
     ak = {a["k"] for a in anchors}
     held = [g for g in gold if g["k"] not in ak]
-    names = [v for v in (variants or list(VARIANTS)) if v in VARIANTS and (VARIANTS[v]["anchors"] == 0 or anchors)]
+    names = [v for v in wanted if VARIANTS[v]["anchors"] == 0 or anchors]
     log(f"  tuning {len(names)} prompt variants on {len(held)} of your grades (+{len(anchors)} used as worked "
         f"examples) and {len(silver)} older grades")
     spent = [0.0]

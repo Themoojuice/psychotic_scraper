@@ -271,10 +271,10 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
     import hashlib
     from .nuggets import short
     two_stage = store.get_state("judge:two_stage") == "1"
-    judged = {(k, i): (sc, o, ins, ph, ar, note, st or "", stage or "", model or "", tp or "", ps, pm or "")
-              for k, i, sc, o, ins, ph, ar, note, st, stage, model, tp, ps, pm in store.con.execute(
+    judged = {(k, i): (sc, o, ins, ph, ar, note, st or "", stage or "", model or "", tp or "", ps, pm or "", sv)
+              for k, i, sc, o, ins, ph, ar, note, st, stage, model, tp, ps, pm, sv in store.con.execute(
                   "SELECT kind, id, score, onset, insight, phenomenology, articulacy, note, stance, stage, model, topics, "
-                  "prev_score, prev_model FROM judgments").fetchall()}
+                  "prev_score, prev_model, severity FROM judgments").fetchall()}
     by_key = {(d["kind"], d["id"]): d for d in ranked}
     rows = []
     if judged:
@@ -286,13 +286,15 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
             if tier != "judged" and two_stage and j[7] == "screen":
                 tier += " (awaiting check)"      # screened by the fast model; the strongest model hasn't re-graded it yet
             rows.append((tier, j, d))
-        rows.sort(key=lambda t: (-t[1][0], -(t[1][1] + t[1][2] + t[1][3] + t[1][4]), -t[2]["diamond_pre"]))
+        rows.sort(key=lambda t: (-t[1][0], -(t[1][12] or 0), -(t[1][1] + t[1][2] + t[1][3] + t[1][4]),
+                                 -t[2]["diamond_pre"]))
     else:
         cands = [d for d in ranked if d["label"] == "nugget" and len(d.get("onset", [])) >= 2
                  and len(d.get("insight", [])) >= 2 and d.get("n_hindsight", 0) >= 2 and d["words"] >= 300]
         cands.sort(key=lambda d: -d["diamond_pre"])
-        rows = [("diamond (unjudged shortlist)", (None,) * 12, d) for d in cands[:100]]
-    header = ["rank", "tier", "judge_score", "stance", "onset", "insight", "phenomenology", "articulacy", "judge_note",
+        rows = [("diamond (unjudged shortlist)", (None,) * 13, d) for d in cands[:100]]
+    header = ["rank", "tier", "judge_score", "stance", "severity", "onset", "insight", "phenomenology", "articulacy",
+              "judge_note",
               "judged_by", "diamond_prescore", "pseudo_id", "self_disclosed_group", "subreddit", "date", "kind",
               "words", "found_via", "onset_cues", "insight_cues", "item_key", "topics", "keyword_topics",
               "earlier_score", "earlier_judge", "text"]
@@ -301,7 +303,8 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
         w = csv.writer(f)
         w.writerow(header)
         for i, (tier, j, d) in enumerate(rows, 1):
-            w.writerow([i, tier, j[0], j[6], j[1], j[2], j[3], j[4], j[5], j[8], d["diamond_pre"],
+            w.writerow([i, tier, j[0], j[6], "" if j[12] is None else j[12], j[1], j[2], j[3], j[4], j[5], j[8],
+                        d["diamond_pre"],
                         "u_" + hashlib.sha256((key + d["author"].lower()).encode()).hexdigest()[:12],
                         grp.get(d["author"], ""), d["subreddit"],
                         dt.datetime.fromtimestamp(d["created_utc"], dt.timezone.utc).date().isoformat(), d["kind"],
@@ -408,7 +411,7 @@ Keep `_private/` off cloud sync and out of git.
 | review_sample.csv | Random sample of disclosures, stratified by confidence. Mark y/n to estimate labeller precision before trusting the labels |
 | unlabelled_test.parquet | Posts from the unlabelled_test subreddits by people who never self-disclosed — a held-out test set, not training data |
 | quote_bank.md | Experiential first-person passages for teaching. Paraphrase before use |
-| diamonds.csv, nuggets.csv, short_nuggets.csv, gold_dust.csv, family.csv | The graded accounts. `topics` is the grader's tags (judged posts only); `keyword_topics` is the keyword rules' tags (every account). In diamonds.csv, `earlier_score` / `earlier_judge` keep the grade an earlier model gave before Claude re-graded it |
+| diamonds.csv, nuggets.csv, short_nuggets.csv, gold_dust.csv, family.csv | The graded accounts. `topics` is the grader's tags (judged posts only); `keyword_topics` is the keyword rules' tags (every account). In diamonds.csv, `severity` (0-3) is how severe the episode was (v11 brief), and `earlier_score` / `earlier_judge` keep the grade an earlier model gave before Claude re-graded it |
 | topic_summary.csv | How many accounts in each category carry each topic, plus how often Gemini used each tag |
 
 Groups: `sz_spectrum` (schizophrenia, schizoaffective, schizophreniform, delusional disorder,

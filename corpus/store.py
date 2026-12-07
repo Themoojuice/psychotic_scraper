@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS targets (
 
 
 MIGRATIONS = [("stance", "VARCHAR"), ("stage", "VARCHAR"), ("screen_score", "DOUBLE"), ("topics", "VARCHAR"),
-              ("prev_score", "DOUBLE"), ("prev_model", "VARCHAR"), ("raw_score", "DOUBLE")]   # v10: re-grades keep the old grade
+              ("prev_score", "DOUBLE"), ("prev_model", "VARCHAR"), ("raw_score", "DOUBLE"), ("severity", "DOUBLE")]   # v10: re-grades keep the old grade
 
 
 class Store:

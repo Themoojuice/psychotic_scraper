@@ -54,7 +54,7 @@ LONG_DEFAULTS = {
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v10.4"
+VERSION = "v11"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 
@@ -448,15 +448,18 @@ def make_claude_grader(st: dict, store, drive, folder_id: str, wd: Path, cfg, lo
     budget = float(st.get("MAX_SPEND_USD") or 0)
     spent = float(store.get_state("claude:spent_usd", "0") or 0)
     mode = str(st.get("TUNE_GRADER", "auto")).lower()
-    stale = conf is None or conf.get("model") != model or int(conf.get("gold_n", 0)) < len(gold)
+    rubric_of = lambda c: cg.VARIANTS.get((c or {}).get("variant", ""), {}).get("rubric")
+    stale = (conf is None or conf.get("model") != model or int(conf.get("gold_n", 0)) < len(gold)
+             or rubric_of(conf) != cg.CURRENT_RUBRIC)          # a new brief: re-tune, then everything is re-graded
     if (mode.startswith("always") or (mode.startswith("auto") and stale)) and budget - spent > 0.5:
         secret = (store.get_state("secret_key") or "")
         silver = cg.silver_sample(store, n=120, exclude_keys={g["k"] for g in gold}, secret=secret)
         if gold or silver:
-            status.update(f"  tuning the Claude grader on {len(gold)} of your grades and {len(silver)} older grades "
-                          "(10-30 min)")
+            status.update(f"  tuning the Claude grader ({cg.CURRENT_RUBRIC} brief: severe episodes first) on "
+                          f"{len(gold)} of your grades and {len(silver)} older grades (10-30 min)")
             try:
-                conf = cg.tune(client, gold, silver, model=model, log=log, budget_usd=min(2.0, budget - spent))
+                conf = cg.tune(client, gold, silver, model=model, log=log, budget_usd=min(2.0, budget - spent),
+                               variants=[v for v, x in cg.VARIANTS.items() if x["rubric"] == cg.CURRENT_RUBRIC])
                 spent += conf.get("tuning_usd", 0.0)
                 store.set_state("claude:spent_usd", f"{spent:.5f}")
                 cfg.export_dir.mkdir(parents=True, exist_ok=True)

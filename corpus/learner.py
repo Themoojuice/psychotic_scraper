@@ -40,6 +40,7 @@ def numeric(d: dict) -> list[float]:
         float(len(d.get("insight", []) or [])), float(len(d.get("active", []) or [])), float(bool(d.get("carer"))),
         math.log1p(w), float(d.get("core", 0.0)), float(d.get("diamond_pre", 0.0)),
         float(d.get("kind") == "post"), float(w < 200), float(w > 1500),
+        float(d.get("n_severe", 0)), float(d.get("n_relayed", 0)), float(d.get("n_mild", 0)),   # v11
     ]
 
 

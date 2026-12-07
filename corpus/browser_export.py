@@ -15,7 +15,7 @@ pseudonymised and text scrubbed by export.py.
 Record keys (short, to keep shards small):
   k item key · c category (nugget | short | gold | family) · tp topics from the judge · kt keyword topics · s judge score (null if not judged) · p predicted score
   st stance · o/i/ph/a onset, insight, phenomenology, articulacy (0-3) · n judge note · jb judged by
-  pv/pj an earlier model's score and name (v10 re-grades)
+  pv/pj an earlier model's score and name (v10 re-grades) · sv severity of the episode, 0-3 (v11)
   h heuristic score · sub community · d date · kd post|comment · w words · v found via · u pseudonym
   g self-disclosed group · x text
 """
@@ -96,6 +96,8 @@ def build_records(export_dir: Path, predict=None) -> list[dict]:
             rec.update(s=_f(r["judge_score"]), st=r.get("stance", ""), o=_i(r.get("onset")), i=_i(r.get("insight")),
                        ph=_i(r.get("phenomenology")), a=_i(r.get("articulacy")), n=r.get("judge_note", ""),
                        jb=r.get("judged_by", ""))
+            if r.get("severity") not in ("", None):           # v11: how severe the episode was, 0-3
+                rec.update(sv=_f(r["severity"]))
             if r.get("earlier_score") not in ("", None):      # v10: the grade an earlier model gave (Gemini)
                 rec.update(pv=_f(r["earlier_score"]), pj=r.get("earlier_judge", ""))
             tp = [t for t in (r.get("topics") or "").split(",") if t]

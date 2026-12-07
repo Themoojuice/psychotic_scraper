@@ -45,6 +45,19 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**New in v11: severe episodes first**
+- **A new brief for the grader.** The archive's gold is the inside of severe episodes (frank psychosis or psychotic
+  mania, often ending in hospital, police or involuntary care), recalled in detail afterwards, including what family,
+  staff or records told the writer they said and did. Haiku now also grades **severity** (0-3); a mild experience
+  (anxiety, intrusive thoughts, derealisation on its own, brief drug paranoia) scores 5 at most, however well written.
+  The grader is re-tuned on this brief, and everything already graded is re-graded so the whole corpus is on it.
+- **Collecting leans the same way.** New title searches (psych ward, sectioned, involuntary, psychotic break,
+  catatonic, "don't remember"...) run first, and the shortlist favours posts describing severe episodes and recalled
+  or relayed acute phases, and marks down mild-only material.
+- **Reader:** a "Most severe" sort, and severity shown beside the other grades.
+- **Spending:** re-grading the ~7,800 graded posts costs about US$1.40. If MAX_SPEND_USD stays at 5, that uses most
+  of what's left and new finds late in the run may go ungraded; 8 covers both.
+
 **New in v10.4**
 - diamonds.csv and the reader keep the earlier (Gemini) grade beside Claude's, so you can see where they differ.
 - The reader puts posts you've read at the bottom of every list ("Read ones last" in Filters switches it off).

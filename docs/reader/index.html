@@ -156,6 +156,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);min-height:0}
     <option value="pred">Predicted rating</option>
     <option value="onset">Onset score</option>
     <option value="insight">Insight score</option>
+    <option value="severity">Most severe</option>
     <option value="new">Newest</option>
     <option value="old">Oldest</option>
     <option value="long">Longest</option>
@@ -410,6 +411,7 @@ function fromCSV(rows, name){
   const cat = /short/.test(name) ? "short" : /gold/.test(name) ? "gold" : "nugget";
   return rows.filter(r => r.item_key && (cat !== "nugget" || !r.label || r.label === "nugget")).map(r => ({k:r.item_key, c:cat, s:r.judge_score ? +r.judge_score : null, p:null,
     st:r.stance || "", o:+r.onset || 0, i:+r.insight || 0, ph:+r.phenomenology || 0, a:+r.articulacy || 0, n:r.judge_note || "", jb:r.judged_by || "", pv:r.earlier_score ? +r.earlier_score : null, pj:r.earlier_judge || "",
+    sv:r.severity !== undefined && r.severity !== "" ? +r.severity : null,
     h:+(r.nugget_score || r.diamond_prescore) || null, tp:(r.topics || "").split(",").filter(Boolean), kt:r.keyword_topics ? r.keyword_topics.split(",").filter(Boolean) : undefined, sub:r.subreddit, d:r.date, kd:r.kind, w:+r.words || 0, v:r.found_via, u:r.pseudo_id, g:r.self_disclosed_group, x:r.text || ""}));
 }
 $("#file").onchange = async ev => {
@@ -510,6 +512,7 @@ const SORTS = {
   pred:(a,b) => (b.p ?? rating(b)) - (a.p ?? rating(a)),
   onset:(a,b) => (b.o ?? -1) - (a.o ?? -1) || rating(b) - rating(a),
   insight:(a,b) => (b.i ?? -1) - (a.i ?? -1) || rating(b) - rating(a),
+  severity:(a,b) => (b.sv ?? -1) - (a.sv ?? -1) || rating(b) - rating(a),
   new:(a,b) => (b.d || "").localeCompare(a.d || ""), old:(a,b) => (a.d || "").localeCompare(b.d || ""),
   long:(a,b) => b.w - a.w, short:(a,b) => a.w - b.w,
 };
@@ -563,7 +566,7 @@ function paras(x, q){ let h = esc(x); if (q.length > 2){ const re = new RegExp(e
 function readerHTML(r){
   const c = TCOL[r.t], q = S.q.trim(), idx = S.view.indexOf(r), hid = S.hidden.has(r.k), st = S.stars.has(r.k), rd = S.read.has(r.k);
   const grade = r.c === "family" && r.s == null ? `<span>collateral account · ${r.h != null ? "family score " + r.h.toFixed(1) : "unrated"}</span>` : r.s != null ? `${r.s.toFixed(1)}<span> / 10 · judged${r.jb ? " by " + esc(r.jb.replace(/^google\//, "")) : ""}${r.aw ? " · awaiting check" : ""}${r.pv != null ? ` · earlier grade ${r.pv.toFixed(1)}${r.pj ? " (" + esc(r.pj.replace(/^google\//, "").split(" ")[0]) + ")" : ""}` : ""}</span>` : r.p != null ? `≈${r.p.toFixed(1)}<span> predicted, not yet judged</span>` : `<span>not rated</span>`;
-  const bars = r.s != null ? `<div class="bars">${[["Onset", r.o], ["Insight", r.i], ["Phenomenology", r.ph], ["Articulacy", r.a]].map(([l, v]) => `<div class="bar">${l} ${v ?? 0}/3<div><i style="width:${(v || 0) / 3 * 100}%"></i></div></div>`).join("")}</div>` : "";
+  const bars = r.s != null ? `<div class="bars">${[...(r.sv != null ? [["Severity", r.sv]] : []), ["Onset", r.o], ["Insight", r.i], ["Phenomenology", r.ph], ["Articulacy", r.a]].map(([l, v]) => `<div class="bar">${l} ${v ?? 0}/3<div><i style="width:${(v || 0) / 3 * 100}%"></i></div></div>`).join("")}</div>` : "";
   const copies = r.copies ? `<p class="copies">Also posted in ${r.copies.map(x => "r/" + esc(x.sub)).join(", ")} — merged into this entry.</p>` : "";
   const tps = r.tops.length ? `<div class="tps">${r.tops.map(t => `<button class="tp" type="button" data-topic="${t}">${esc(TLAB[t])}</button>`).join("")}<span class="sync">topics from ${r.topSrc}</span></div>` : "";
   return `<div class="rd" style="--c:${c}">
