@@ -271,10 +271,10 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
     import hashlib
     from .nuggets import short
     two_stage = store.get_state("judge:two_stage") == "1"
-    judged = {(k, i): (sc, o, ins, ph, ar, note, st or "", stage or "", model or "", tp or "")
-              for k, i, sc, o, ins, ph, ar, note, st, stage, model, tp in store.con.execute(
-                  "SELECT kind, id, score, onset, insight, phenomenology, articulacy, note, stance, stage, model, topics "
-                  "FROM judgments").fetchall()}
+    judged = {(k, i): (sc, o, ins, ph, ar, note, st or "", stage or "", model or "", tp or "", ps, pm or "")
+              for k, i, sc, o, ins, ph, ar, note, st, stage, model, tp, ps, pm in store.con.execute(
+                  "SELECT kind, id, score, onset, insight, phenomenology, articulacy, note, stance, stage, model, topics, "
+                  "prev_score, prev_model FROM judgments").fetchall()}
     by_key = {(d["kind"], d["id"]): d for d in ranked}
     rows = []
     if judged:
@@ -291,10 +291,11 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
         cands = [d for d in ranked if d["label"] == "nugget" and len(d.get("onset", [])) >= 2
                  and len(d.get("insight", [])) >= 2 and d.get("n_hindsight", 0) >= 2 and d["words"] >= 300]
         cands.sort(key=lambda d: -d["diamond_pre"])
-        rows = [("diamond (unjudged shortlist)", (None,) * 10, d) for d in cands[:100]]
+        rows = [("diamond (unjudged shortlist)", (None,) * 12, d) for d in cands[:100]]
     header = ["rank", "tier", "judge_score", "stance", "onset", "insight", "phenomenology", "articulacy", "judge_note",
               "judged_by", "diamond_prescore", "pseudo_id", "self_disclosed_group", "subreddit", "date", "kind",
-              "words", "found_via", "onset_cues", "insight_cues", "item_key", "topics", "keyword_topics", "text"]
+              "words", "found_via", "onset_cues", "insight_cues", "item_key", "topics", "keyword_topics",
+              "earlier_score", "earlier_judge", "text"]
     tags = tags or _tagger()
     with open(out / "diamonds.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
@@ -306,7 +307,7 @@ def _diamonds(cfg: Config, store: Store, out: Path, ranked: list[dict], grp: dic
                         dt.datetime.fromtimestamp(d["created_utc"], dt.timezone.utc).date().isoformat(), d["kind"],
                         d["words"], d.get("source", ""), short(d.get("onset", [])), short(d.get("insight", [])),
                         "i_" + hashlib.sha256((key + d["kind"] + d["id"]).encode()).hexdigest()[:12],
-                        j[9] or "", tags(d), scrub_py(d["text"])])
+                        j[9] or "", tags(d), "" if j[10] is None else j[10], j[11] or "", scrub_py(d["text"])])
     n_d = sum(1 for t, _, _ in rows if t.startswith("diamond"))
     log(f"  diamonds: {n_d:,} ({'judged' if judged else 'heuristic shortlist'}); {len(judged):,} posts judged")
 
@@ -407,7 +408,7 @@ Keep `_private/` off cloud sync and out of git.
 | review_sample.csv | Random sample of disclosures, stratified by confidence. Mark y/n to estimate labeller precision before trusting the labels |
 | unlabelled_test.parquet | Posts from the unlabelled_test subreddits by people who never self-disclosed — a held-out test set, not training data |
 | quote_bank.md | Experiential first-person passages for teaching. Paraphrase before use |
-| diamonds.csv, nuggets.csv, short_nuggets.csv, gold_dust.csv, family.csv | The graded accounts. `topics` is Gemini's tags (judged posts only); `keyword_topics` is the keyword rules' tags (every account) |
+| diamonds.csv, nuggets.csv, short_nuggets.csv, gold_dust.csv, family.csv | The graded accounts. `topics` is the grader's tags (judged posts only); `keyword_topics` is the keyword rules' tags (every account). In diamonds.csv, `earlier_score` / `earlier_judge` keep the grade an earlier model gave before Claude re-graded it |
 | topic_summary.csv | How many accounts in each category carry each topic, plus how often Gemini used each tag |
 
 Groups: `sz_spectrum` (schizophrenia, schizoaffective, schizophreniform, delusional disorder,

@@ -45,6 +45,10 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**New in v10.4**
+- diamonds.csv and the reader keep the earlier (Gemini) grade beside Claude's, so you can see where they differ.
+- The reader puts posts you've read at the bottom of every list ("Read ones last" in Filters switches it off).
+
 **Fixed in v10.3**
 - The stop-when-dry rule now looks back far enough to cover 20,000 new posts. Before, when collecting slowed to a
   few thousand posts a save, it could never fire.

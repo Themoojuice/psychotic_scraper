@@ -170,6 +170,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);min-height:0}
   <button class="chip" id="f-judged" type="button" aria-pressed="false">Judged only</button>
   <button class="chip" id="f-star" type="button" aria-pressed="false">★ Starred</button>
   <button class="chip" id="f-unread" type="button" aria-pressed="false">Unread only</button>
+  <button class="chip" id="f-sink" type="button" aria-pressed="true" title="Posts you have read go to the bottom of every list">Read ones last</button>
   <button class="chip" id="f-hidden" type="button" aria-pressed="false">Hidden</button>
   </div>
   <span class="count" id="count"></span>
@@ -215,7 +216,7 @@ const TOPICS = [
 const TLAB = Object.fromEntries(TOPICS.map(t => [t[0], t[1]]));
 function kwTopics(x){ const t = (x || "").toLowerCase(); return TOPICS.filter(([, , need, rx]) => rx.reduce((n, r) => n + (r.test(t) ? 1 : 0), 0) >= need).map(t => t[0]); }
 const store = {get(k,d){try{return JSON.parse(localStorage.getItem("pcr:"+k)) ?? d}catch{return d}},set(k,v){try{localStorage.setItem("pcr:"+k,JSON.stringify(v))}catch{}}};
-const S = {recs:[], tier:store.get("tier","diamond"), sort:store.get("sort","rating"), q:"", sub:"", retro:false, current:false, judged:false, star:false, stars:new Set(store.get("stars",[])), hidden:new Set(store.get("hidden",[])), read:new Set(store.get("read",[])), unread:false, showHidden:false, topic:"", dups:0, shown:50, view:[], cur:null, man:null};
+const S = {recs:[], tier:store.get("tier","diamond"), sort:store.get("sort","rating"), q:"", sub:"", retro:false, current:false, judged:false, star:false, stars:new Set(store.get("stars",[])), hidden:new Set(store.get("hidden",[])), read:new Set(store.get("read",[])), sunk:new Set(store.get("read",[])), sink:store.get("sink",true), unread:false, showHidden:false, topic:"", dups:0, shown:50, view:[], cur:null, man:null};
 
 const tierOf = r => r.c === "family" ? "family" : r.s != null && r.s >= 9 ? "diamond" : r.s != null && r.s >= 8 ? "near" : r.c;
 const rating = r => r.s ?? r.p ?? (r.c === "family" ? r.h ?? 0 : 0);
@@ -408,7 +409,7 @@ function parseCSV(t){ const rows = []; let row = [], f = "", q = false;
 function fromCSV(rows, name){
   const cat = /short/.test(name) ? "short" : /gold/.test(name) ? "gold" : "nugget";
   return rows.filter(r => r.item_key && (cat !== "nugget" || !r.label || r.label === "nugget")).map(r => ({k:r.item_key, c:cat, s:r.judge_score ? +r.judge_score : null, p:null,
-    st:r.stance || "", o:+r.onset || 0, i:+r.insight || 0, ph:+r.phenomenology || 0, a:+r.articulacy || 0, n:r.judge_note || "", jb:r.judged_by || "",
+    st:r.stance || "", o:+r.onset || 0, i:+r.insight || 0, ph:+r.phenomenology || 0, a:+r.articulacy || 0, n:r.judge_note || "", jb:r.judged_by || "", pv:r.earlier_score ? +r.earlier_score : null, pj:r.earlier_judge || "",
     h:+(r.nugget_score || r.diamond_prescore) || null, tp:(r.topics || "").split(",").filter(Boolean), kt:r.keyword_topics ? r.keyword_topics.split(",").filter(Boolean) : undefined, sub:r.subreddit, d:r.date, kd:r.kind, w:+r.words || 0, v:r.found_via, u:r.pseudo_id, g:r.self_disclosed_group, x:r.text || ""}));
 }
 $("#file").onchange = async ev => {
@@ -470,7 +471,7 @@ async function initSync(){
       db.doc(docs[name]).onSnapshot(snap => {
         if (snap.metadata?.hasPendingWrites) return;
         const remote = new Set(Object.keys((snap.exists && snap.data()?.keys) || {}));
-        if (firstSnap){ firstSnap = false; const extra = [...S[name]].some(k => !remote.has(k)); for (const k of S[name]) remote.add(k); S[name] = remote; if (extra) persist(name); }
+        if (firstSnap){ firstSnap = false; const extra = [...S[name]].some(k => !remote.has(k)); for (const k of S[name]) remote.add(k); S[name] = remote; if (extra) persist(name); if (name === "read") S.sunk = new Set(remote); }
         else S[name] = remote;
         saveLocal(); $("#sync").textContent = "Stars, hidden and read sync across your devices"; render(true);
       }, () => { $("#sync").textContent = "Stars, hidden and read are saved on this device"; });
@@ -488,7 +489,7 @@ async function gSyncInit(){
     const remote = gs.id ? JSON.parse((await gapi(`files/${gs.id}?alt=media`, {text:true})) || "{}") : {};
     let extra = !gs.id;
     for (const name of Object.keys(docs)){ const set = new Set(Object.keys(remote[name] || {})); for (const k of S[name]) if (!set.has(k)){ set.add(k); extra = true; } S[name] = set; }
-    saveLocal(); if (extra) gSave();
+    saveLocal(); if (extra) gSave(); S.sunk = new Set(S.read);
     $("#sync").textContent = "Stars, hidden and read sync through your Google Drive"; if (S.recs.length) render(true);
   } catch { $("#sync").textContent = "Stars, hidden and read are saved on this device"; }
 }
@@ -533,7 +534,9 @@ function render(keep){
   const tc = {}; for (const r of base(true)) if (S.tier === "all" || r.t === S.tier) for (const t of r.tops) tc[t] = (tc[t] || 0) + 1;
   $("#topic").innerHTML = `<option value="">All topics</option>` + TOPICS.map(([k, l]) => `<option value="${k}">${esc(l)} (${fmt(tc[k] || 0)})</option>`).join(""); $("#topic").value = S.topic;
   const sel = $("#sub"); if (sel.options.length !== subs.length + 1) sel.innerHTML = `<option value="">All communities</option>` + subs.map(s => `<option value="${esc(s)}">r/${esc(s)}</option>`).join(""); sel.value = S.sub;
-  S.view = b.filter(r => S.tier === "all" || r.t === S.tier).sort(SORTS[S.sort] || SORTS.rating);
+  if (!keep) S.sunk = new Set(S.read);
+  const by = SORTS[S.sort] || SORTS.rating;
+  S.view = b.filter(r => S.tier === "all" || r.t === S.tier).sort((x, y) => (S.sink ? S.sunk.has(x.k) - S.sunk.has(y.k) : 0) || by(x, y));
   if (!keep) S.shown = 50;
   countLine();
   const nf = [S.topic, S.sub, S.retro, S.current, S.judged, S.star, S.unread, S.showHidden].filter(Boolean).length;
@@ -559,7 +562,7 @@ function paras(x, q){ let h = esc(x); if (q.length > 2){ const re = new RegExp(e
   return h.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, "<br>")}</p>`).join(""); }
 function readerHTML(r){
   const c = TCOL[r.t], q = S.q.trim(), idx = S.view.indexOf(r), hid = S.hidden.has(r.k), st = S.stars.has(r.k), rd = S.read.has(r.k);
-  const grade = r.c === "family" && r.s == null ? `<span>collateral account · ${r.h != null ? "family score " + r.h.toFixed(1) : "unrated"}</span>` : r.s != null ? `${r.s.toFixed(1)}<span> / 10 · judged${r.jb ? " by " + esc(r.jb.replace(/^google\//, "")) : ""}${r.aw ? " · awaiting check" : ""}</span>` : r.p != null ? `≈${r.p.toFixed(1)}<span> predicted, not yet judged</span>` : `<span>not rated</span>`;
+  const grade = r.c === "family" && r.s == null ? `<span>collateral account · ${r.h != null ? "family score " + r.h.toFixed(1) : "unrated"}</span>` : r.s != null ? `${r.s.toFixed(1)}<span> / 10 · judged${r.jb ? " by " + esc(r.jb.replace(/^google\//, "")) : ""}${r.aw ? " · awaiting check" : ""}${r.pv != null ? ` · earlier grade ${r.pv.toFixed(1)}${r.pj ? " (" + esc(r.pj.replace(/^google\//, "").split(" ")[0]) + ")" : ""}` : ""}</span>` : r.p != null ? `≈${r.p.toFixed(1)}<span> predicted, not yet judged</span>` : `<span>not rated</span>`;
   const bars = r.s != null ? `<div class="bars">${[["Onset", r.o], ["Insight", r.i], ["Phenomenology", r.ph], ["Articulacy", r.a]].map(([l, v]) => `<div class="bar">${l} ${v ?? 0}/3<div><i style="width:${(v || 0) / 3 * 100}%"></i></div></div>`).join("")}</div>` : "";
   const copies = r.copies ? `<p class="copies">Also posted in ${r.copies.map(x => "r/" + esc(x.sub)).join(", ")} — merged into this entry.</p>` : "";
   const tps = r.tops.length ? `<div class="tps">${r.tops.map(t => `<button class="tp" type="button" data-topic="${t}">${esc(TLAB[t])}</button>`).join("")}<span class="sync">topics from ${r.topSrc}</span></div>` : "";
@@ -754,6 +757,8 @@ $("#sort").onchange = e => { S.sort = e.target.value; store.set("sort", S.sort);
 $("#sub").onchange = e => { S.sub = e.target.value; render(); };
 $("#topic").onchange = e => { S.topic = e.target.value; S.cur = null; render(); $("#list").scrollTop = 0; };
 let tq; $("#q").oninput = e => { clearTimeout(tq); tq = setTimeout(() => { S.q = e.target.value; render(); }, 180); };
+$("#f-sink").setAttribute("aria-pressed", String(S.sink));
+$("#f-sink").onclick = () => { S.sink = !S.sink; store.set("sink", S.sink); $("#f-sink").setAttribute("aria-pressed", String(S.sink)); render(); };
 for (const [id, key] of [["#f-retro","retro"],["#f-current","current"],["#f-judged","judged"],["#f-star","star"],["#f-unread","unread"],["#f-hidden","showHidden"]])
   $(id).onclick = e => { S[key] = !S[key]; e.currentTarget.setAttribute("aria-pressed", S[key]); S.cur = null; render(); };
 $("#refresh").onclick = () => load(true);
