@@ -284,8 +284,8 @@ print(f"✓ Arctic Shift archive reachable (r/schizophrenia: {meta.get('num_post
 if not USE_AI_JUDGE or str(GRADER).startswith("none"):
     print("– Grading is switched off (collecting only)")
 elif str(GRADER).startswith("free"):
-    print("✓ Free grading: no language model and no cost. Grades are predicted from the ones Claude already made\n"
-          "  (they show as 'predicted' in diamonds.csv and the reader)")
+    print("✓ Free grading: no language model and no cost. Grades are predicted from the ones Claude already made")
+    print("  (they show as 'predicted' in diamonds.csv and the reader)")
 elif str(GRADER).startswith("claude"):
     from corpus import claude_grader as _cg
     _key = _cg.api_key()

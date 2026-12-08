@@ -160,3 +160,14 @@ def test_hunt_in_a_run_pulls_the_hidden_writers_history(tmp_path, monkeypatch):
     assert src.get("phys1") == "hunt:writer"                             # the long account, found via their history
     summary = (tmp_path / "w" / links["run_name"] / "data" / "exports" / "run_summary.md").read_text()
     assert "Hidden-gem hunt" in summary and "AskAcademia" in summary
+
+
+def test_every_notebook_cell_compiles():
+    """v13.1: a string the builder mangled into a syntax error reached Colab once. Compile every code cell."""
+    import json
+    from pathlib import Path
+    nb = json.loads((Path(__file__).parent.parent / "notebooks" / "psychosis_corpus_colab.ipynb").read_text())
+    for i, c in enumerate(nb["cells"]):
+        if c["cell_type"] == "code":
+            src = "\n".join("" if l.lstrip().startswith(("!", "%")) else l for l in "".join(c["source"]).splitlines())
+            compile(src, f"notebook cell {i}", "exec")
