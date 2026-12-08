@@ -42,7 +42,9 @@ LONG_DEFAULTS = {
     "MODE": "quality first",
     "RESUME": "auto",
     "CHECKPOINT_MINUTES": 15,
-    "EXTRA_ASK_SUBS": "AskReddit, NoStupidQuestions, TooAfraidToAsk",
+    "EXTRA_ASK_SUBS": "AskReddit, NoStupidQuestions, TooAfraidToAsk, AskMen, AskWomen, AskOldPeople, AskUK",
+    "HIDDEN_GEM_SHARE": 0.3,           # v13: share of collecting time spent hunting outside the mental-health subs
+    "HUNT_SUBS": "",                   # v13: extra off-topic subreddits to hunt in (comma-separated), searched first
     "FAMILY_SUBS": "SchizoFamilies, BipolarSOs, family_of_bipolar",
     "MAX_ITEMS_PER_USER": 500,
     "USE_AI_JUDGE": True,
@@ -60,7 +62,7 @@ LONG_DEFAULTS = {
     "SHEET_EVERY_MINUTES": 60,
     "SAVE_PRIVATE_DB": False,
 }
-VERSION = "v12"
+VERSION = "v13"
 FINAL_JUDGING_SHARE = 0.05        # last 5% of the run (at most 25 min): judging only
 
 
@@ -310,6 +312,9 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
                 if best:
                     from .lanes import LANES
                     extra += f" · best route now: {LANES[best[0]]}"
+                if eng.hunt is not None and eng.stats["hunt"].jobs:
+                    extra += (f" · hunt: {eng.stats['hunt'].items:,} off-topic hits, "
+                              f"{getattr(eng, 'disclosers_found', 0):,} hidden writers queued")
             if grader is not None:
                 extra += f" · Claude US${grader.spent:.2f} of {grader.budget:.2f}"
                 if backlog is not None and backlog.pending:
@@ -352,6 +357,11 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
                           extra_subs=_subs(st["EXTRA_ASK_SUBS"]), tick=checkpoint)
     family_subs = _subs(st.get("FAMILY_SUBS", ""))
     harvester.subs = harvester.subs + [s_ for s_ in family_subs if s_ not in harvester.subs]  # their ask-threads too
+    hunt = None
+    if float(st.get("HIDDEN_GEM_SHARE", 0) or 0) > 0:
+        from .hunt import Hunt
+        mh = list(cfg.seed_subs().get("labelled", [])) + family_subs   # test subs (gangstalking etc.) stay huntable
+        hunt = Hunt(cfg, store, api, extra_subs=_subs(st.get("HUNT_SUBS", "")), skip_subs=mh, log=log)
     error = None
     eng = None
     try:
@@ -359,7 +369,8 @@ def run_long(settings: dict, drive, gc, workdir: str | Path = "/content/psychosi
                      max_items_per_user=int(st["MAX_ITEMS_PER_USER"]), workers=int(st["JUDGE_WORKERS"]),
                      keyword_search=bool(st["KEYWORD_SEARCH"]), family_subs=family_subs,
                      backlog=backlog, backlog_limit=int(st["BULK_GRADE_LIMIT"]), regrade_old=bool(st["REGRADE_OLD"]),
-                     grade_share=float(st.get("GRADE_TOP_SHARE", 1.0) or 1.0) if judge is not None else 1.0)
+                     grade_share=float(st.get("GRADE_TOP_SHARE", 1.0) or 1.0) if judge is not None else 1.0,
+                     hunt=hunt, hunt_share=float(st.get("HIDDEN_GEM_SHARE", 0) or 0))
         engine["e"] = eng
         status.update("Collecting and judging (self-tuning: effort shifts to whichever route is finding the most)")
         eng.run(collect_until, judge_until)

@@ -45,6 +45,19 @@ Runs on its own for as many hours as you set, hunting for the best first-person 
 - **Nuggets:** retrospective accounts written with hindsight. **Short nuggets** are brief but dense ones.
   **Gold dust** is written from inside an episode.
 
+**New in v13: the hidden-gem hunt** (this notebook is set up for it: 6 hours, free grading, just press Run all)
+- **Looks where the other routes can't reach.** Everything else starts from the mental-health subreddits and spreads
+  out. The hunt searches ~130 other subreddits for first-person disclosures ("my psychotic episode", "thought I was
+  god", "manic episode", "involuntarily committed"...): science and academia, fringe physics, conspiracy and
+  gangstalking, AI chatbots, spirituality and kundalini, drugs, confession, parenting and birth, creative, work and
+  money, military and medicine. It also tries the same searches across all of Reddit at once, if the archive allows.
+- **Follows the discloser home.** Anyone whose off-topic post reads as a first-person disclosure gets their whole
+  posting history pulled next, because the long account is often somewhere else.
+- **Guaranteed time.** HIDDEN_GEM_SHARE (0.3) of collecting goes to the hunt whatever the yield, because these posts
+  are rare and the self-tuning would otherwise starve it. Most hits are chaff: that's expected, and the free grader
+  plus a later paid pass sorts them.
+- Hunt finds are marked in the exports (source hunt:offtopic, hunt:global, and hunt:writer for the histories).
+
 **New in v12: free grading**
 - **GRADER "free (learned)" costs nothing and calls no language model.** A small statistical model (word and
   character patterns, cue counts, boosted trees) learns from the grades Claude has already made and predicts a grade
@@ -167,23 +180,25 @@ SETTINGS = f"""
 #@title Settings
 DRIVE_FOLDER_NAME = "Psych_scrape"  #@param {{type:"string"}}
 DRIVE_FOLDER_ID = "{FOLDER_ID}"  #@param {{type:"string"}}
-RUN_HOURS = 8  #@param {{type:"slider", min:0.5, max:12, step:0.5}}
+RUN_HOURS = 6  #@param {{type:"slider", min:0.5, max:12, step:0.5}}
 RESUME = "resume latest"  #@param ["resume latest", "new run", "auto"]
 USE_AI_JUDGE = True  #@param {{type:"boolean"}}
-GRADER = "claude haiku"  #@param ["claude haiku", "free (learned)", "colab gemini", "none"]
+GRADER = "free (learned)"  #@param ["free (learned)", "claude haiku", "colab gemini", "none"]
 GRADE_TOP_SHARE = 1.0  #@param {{type:"slider", min:0.05, max:1, step:0.05}}
 MAX_SPEND_USD = 5.0  #@param {{type:"number"}}
 TUNE_GRADER = "auto"  #@param ["auto", "always", "never"]
 BULK_GRADE_LIMIT = 25000  #@param {{type:"integer"}}
 REGRADE_OLD = True  #@param {{type:"boolean"}}
-STOP_WHEN_DRY = 30  #@param {{type:"integer"}}
+STOP_WHEN_DRY = 0  #@param {{type:"integer"}}
+HIDDEN_GEM_SHARE = 0.3  #@param {{type:"slider", min:0, max:0.9, step:0.05}}
+HUNT_SUBS = ""  #@param {{type:"string"}}
 USE_PRO_CONFIRM = False  #@param {{type:"boolean"}}
 JUDGE_WORKERS = 3  #@param {{type:"integer"}}
 CHECKPOINT_MINUTES = 15  #@param {{type:"integer"}}
 SHEET_EVERY_MINUTES = 60  #@param {{type:"integer"}}
 SAVE_RESUME_DB = True  #@param {{type:"boolean"}}
 MODE = "quality first"  #@param ["quality first", "balanced"]
-EXTRA_ASK_SUBS = "AskReddit, NoStupidQuestions, TooAfraidToAsk"  #@param {{type:"string"}}
+EXTRA_ASK_SUBS = "AskReddit, NoStupidQuestions, TooAfraidToAsk, AskMen, AskWomen, AskOldPeople, AskUK"  #@param {{type:"string"}}
 FAMILY_SUBS = "SchizoFamilies, BipolarSOs, family_of_bipolar"  #@param {{type:"string"}}
 LABELLED_SUBS = "schizophrenia, Schizoaffective, psychosis, bipolar, BipolarReddit, bipolar2"  #@param {{type:"string"}}
 TEST_SUBS = "Gangstalking, TargetedIndividuals"  #@param {{type:"string"}}
@@ -200,7 +215,9 @@ END = "2026-11"  #@param {{type:"string"}}
 #@markdown **TUNE_GRADER**: "auto" re-tunes whenever there are more of your grades than last time (10-30 min, about US$0.50).<br>
 #@markdown **BULK_GRADE_LIMIT**: the most posts sent in bulk per session (re-grades first, then the most promising candidates).<br>
 #@markdown **REGRADE_OLD**: re-grade everything Gemini graded, so the whole corpus is on one scale (the old grade is kept).<br>
-#@markdown **STOP_WHEN_DRY**: stop collecting when fewer than this many strong nuggets turn up per 10,000 new posts (over about an hour); 0 never stops early.<br>
+#@markdown **STOP_WHEN_DRY**: stop collecting when fewer than this many strong nuggets turn up per 10,000 new posts (over about an hour); 0 never stops early (best with the hunt, whose off-topic hits are mostly chaff).<br>
+#@markdown **HIDDEN_GEM_SHARE**: share of collecting spent hunting for first-person accounts outside the mental-health subreddits (science, fringe physics, AI chatbots, spirituality, confession, parenting and ~120 more); 0 turns it off.<br>
+#@markdown **HUNT_SUBS**: extra off-topic subreddits to hunt in first, comma-separated (optional).<br>
 #@markdown **JUDGE_WORKERS**: how many gradings run at once alongside the downloads.<br>
 #@markdown **USE_PRO_CONFIRM**: colab gemini only: also re-grade 7+ posts with Gemini Pro.<br>
 #@markdown **SAVE_RESUME_DB**: saves the working database (real usernames) to a private subfolder so a run can resume.
@@ -220,11 +237,11 @@ for _m in [m for m in sys.modules if m == "corpus" or m.startswith("corpus.")]:
     del sys.modules[_m]          # if an older version was loaded in this session, use this one
 import duckdb, corpus.long_run  # noqa: F401
 # if the Settings box was skipped, fall back to its defaults
-for _k, _v in dict(DRIVE_FOLDER_NAME="Psych_scrape", DRIVE_FOLDER_ID="{FOLDER_ID}", RUN_HOURS=8, RESUME="resume latest", USE_AI_JUDGE=True, USE_PRO_CONFIRM=False, JUDGE_WORKERS=3,
-                   GRADER="claude haiku", GRADE_TOP_SHARE=1.0, MAX_SPEND_USD=5.0, TUNE_GRADER="auto", BULK_GRADE_LIMIT=25000,
-                   REGRADE_OLD=True, STOP_WHEN_DRY=30,
+for _k, _v in dict(DRIVE_FOLDER_NAME="Psych_scrape", DRIVE_FOLDER_ID="{FOLDER_ID}", RUN_HOURS=6, RESUME="resume latest", USE_AI_JUDGE=True, USE_PRO_CONFIRM=False, JUDGE_WORKERS=3,
+                   GRADER="free (learned)", GRADE_TOP_SHARE=1.0, MAX_SPEND_USD=5.0, TUNE_GRADER="auto", BULK_GRADE_LIMIT=25000,
+                   REGRADE_OLD=True, STOP_WHEN_DRY=0, HIDDEN_GEM_SHARE=0.3, HUNT_SUBS="",
                    CHECKPOINT_MINUTES=15, SHEET_EVERY_MINUTES=60, SAVE_RESUME_DB=True, MODE="quality first",
-                   EXTRA_ASK_SUBS="AskReddit, NoStupidQuestions, TooAfraidToAsk",
+                   EXTRA_ASK_SUBS="AskReddit, NoStupidQuestions, TooAfraidToAsk, AskMen, AskWomen, AskOldPeople, AskUK",
                    FAMILY_SUBS="SchizoFamilies, BipolarSOs, family_of_bipolar",
                    LABELLED_SUBS="schizophrenia, Schizoaffective, psychosis, bipolar, BipolarReddit, bipolar2",
                    TEST_SUBS="Gangstalking, TargetedIndividuals", MAX_ITEMS_PER_USER=500, KEYWORD_SEARCH=True,
@@ -332,6 +349,7 @@ settings = dict(DRIVE_FOLDER_ID=DRIVE_FOLDER_ID, RUN_HOURS=RUN_HOURS, RESUME=RES
                 USE_PRO_CONFIRM=USE_PRO_CONFIRM, GRADER=GRADER, GRADE_TOP_SHARE=GRADE_TOP_SHARE,
                 MAX_SPEND_USD=MAX_SPEND_USD, TUNE_GRADER=TUNE_GRADER,
                 BULK_GRADE_LIMIT=BULK_GRADE_LIMIT, REGRADE_OLD=REGRADE_OLD, STOP_WHEN_DRY=STOP_WHEN_DRY,
+                HIDDEN_GEM_SHARE=HIDDEN_GEM_SHARE, HUNT_SUBS=HUNT_SUBS,
                 JUDGE_WORKERS=JUDGE_WORKERS, CHECKPOINT_MINUTES=CHECKPOINT_MINUTES,
                 SHEET_EVERY_MINUTES=SHEET_EVERY_MINUTES, SAVE_RESUME_DB=SAVE_RESUME_DB, MODE=MODE,
                 EXTRA_ASK_SUBS=EXTRA_ASK_SUBS, FAMILY_SUBS=FAMILY_SUBS, LABELLED_SUBS=LABELLED_SUBS, TEST_SUBS=TEST_SUBS,

@@ -43,9 +43,11 @@ LANES = {
     "post_sweep": "post sweep",
     "comment_sweep": "comment sweep",
     "search": "title search",
+    "hunt": "hidden-gem hunt",
 }
 SOURCES = {"ask": "harvest:thread", "writer": "snowball:writer", "thread": "snowball:thread",
-           "post_sweep": "seed:post_sweep", "comment_sweep": "seed:comment_sweep", "search": "harvest:asks"}
+           "post_sweep": "seed:post_sweep", "comment_sweep": "seed:comment_sweep", "search": "harvest:asks",
+           "hunt": "hunt:offtopic"}
 FOLLOW_AT = 6.0        # predicted/judged score that queues an account's writer and reply thread
 JUDGE_FLOOR = 4.5      # predicted score below which a candidate is judged only as an exploration pick
 EXPLORE = 0.15
@@ -131,7 +133,8 @@ class Engine:
     def __init__(self, cfg: Config, store: Store, api, harvester: Harvester, judge: Judge | None, *,
                  log=print, checkpoint=lambda force=False: None, max_items_per_user: int = 500,
                  workers: int = 2, keyword_search: bool = True, seed: int = 8, family_subs: list | None = None,
-                 backlog=None, backlog_limit: int = 25000, regrade_old: bool = True, grade_share: float = 1.0):
+                 backlog=None, backlog_limit: int = 25000, regrade_old: bool = True, grade_share: float = 1.0,
+                 hunt=None, hunt_share: float = 0.0):
         self.cfg, self.store, self.api, self.h, self.judge, self.log = cfg, store, api, harvester, judge, log
         self.backlog, self.backlog_limit, self.regrade_old = backlog, backlog_limit, regrade_old   # v10 bulk grading
         # v12 hybrid grading: the judge sees only the learner's top `grade_share` of candidates (1.0 = all of them)
@@ -139,6 +142,10 @@ class Engine:
         self.judge_floor = JUDGE_FLOOR
         self.explore = EXPLORE if self.grade_share >= 1.0 else max(0.03, EXPLORE * self.grade_share)
         self.checkpoint = checkpoint
+        # v13 hidden-gem hunt: keyword searches outside the mental-health subreddits, given a guaranteed share of jobs
+        self.hunt = hunt
+        self.hunt_share = max(0.0, min(0.9, float(hunt_share))) if hunt is not None else 0.0
+        self.disclosers: dict = {}             # author -> priority, for first-person disclosers the hunt found
         self.cap = max_items_per_user
         self.keyword_search = keyword_search
         self.family_subs = list(family_subs or [])
@@ -253,6 +260,8 @@ class Engine:
                     tbest[tid] = q * 0.95
         self.writers, self.threads = PQ(), PQ()
         for a, q in wbest.items():
+            self._push_writer(a, q)
+        for a, q in self.disclosers.items():
             self._push_writer(a, q)
         for t, q in tbest.items():
             self._push_thread(t, q)
@@ -439,6 +448,15 @@ class Engine:
             return bool(self.ask_q)
         if lane in ("post_sweep", "comment_sweep"):
             return self._ensure_streams("post" if lane == "post_sweep" else "comment")
+        if lane == "hunt":
+            if self.hunt is None or self.hunt_share <= 0:
+                return False
+            try:
+                return self.hunt.available()
+            except Exception as e:  # noqa: BLE001 — the hunt is an extra
+                self.log(f"  hidden-gem hunt unavailable ({str(e)[:80]})")
+                self.hunt = None
+                return False
         if lane == "search":
             if not self.keyword_search:
                 return False
@@ -451,6 +469,8 @@ class Engine:
         avail = [l for l in LANES if self._available(l)]
         if not avail:
             return None
+        if "hunt" in avail and self.rng.random() < self.hunt_share:
+            return "hunt"                     # guaranteed share: hidden gems are rare, so the bandit would starve it
         untried = [l for l in avail if self.stats[l].jobs < 3]
         if untried:
             return min(untried, key=lambda l: self.stats[l].jobs)
@@ -574,13 +594,32 @@ class Engine:
         elif lane == "writer":
             a, _ = self.writers.pop()
             pipeline.histories(self.cfg, self.store, "api", None, deadline=deadline, api=self.api, authors=[a],
-                               source=SOURCES["writer"], tick=None, cap_override=self.cap, quiet=True)
+                               source="hunt:writer" if a in self.disclosers else SOURCES["writer"], tick=None,
+                               cap_override=self.cap, quiet=True)
             self.done_writers.add(a)
         elif lane in ("post_sweep", "comment_sweep"):
             self._sweep("post" if lane == "post_sweep" else "comment")
         elif lane == "search":
             extra = self._search_one()
+        elif lane == "hunt":
+            extra = self._hunt_one()
         return extra, self.store.count_items() - before
+
+    def _hunt_one(self) -> float:
+        from .hunt import DISCLOSER_PRIO
+        rows, _ = self.hunt.step()
+        new = 0
+        for a in set(self.hunt.disclosers(rows)):
+            if a in self.done_writers or a in self.disclosers or self.cfg.is_excluded_author(a):
+                continue
+            self.disclosers[a] = DISCLOSER_PRIO
+            self._push_writer(a, DISCLOSER_PRIO)
+            new += 1
+        self.disclosers_found = getattr(self, "disclosers_found", 0) + new
+        w = self.stats["writer"]
+        rate = w.yield_rate()
+        per_writer = (rate * (w.window()[1] / max(1, len(w.recent)))) if rate is not None else 0.5
+        return 0.3 * new * per_writer            # credit: histories it queued, valued below a sure writer
 
     def _sweep(self, kind: str) -> None:
         streams = self.streams[kind]
@@ -744,6 +783,17 @@ class Engine:
             out.append(f"| {name} | {st.jobs:,} | {st.requests:,} | {st.items:,} | {allr:.2f} / "
                        f"{'–' if rec is None else f'{rec:.2f}'} |")
         con = self.store.con
+        if self.hunt is not None and self.stats["hunt"].jobs:
+            out += ["", "## Hidden-gem hunt (outside the mental-health subreddits)", "",
+                    f"- searches run: {self.stats['hunt'].jobs:,}; hits stored: {self.stats['hunt'].items:,}; "
+                    f"first-person disclosers whose histories were queued: {getattr(self, 'disclosers_found', 0):,}",
+                    f"- most hits this session: {self.hunt.report() or '–'}"]
+            try:
+                rows = con.execute("SELECT subreddit, count(*) FROM items WHERE source LIKE 'hunt:%' "
+                                   "GROUP BY 1 ORDER BY 2 DESC LIMIT 15").fetchall()
+                out.append("- hits by subreddit, all sessions: " + ", ".join(f"r/{a} {n:,}" for a, n in rows))
+            except Exception:  # noqa: BLE001
+                pass
         out += ["", "## Judging", "",
                 f"- judged this session: {self.judged_session:,} ({self.judge_rate():.0f}/hour); "
                 f"screen {self.judged_by_stage.get('screen', 0):,}, confirm {self.judged_by_stage.get('confirm', 0):,}",
